@@ -419,3 +419,312 @@ export const resolveCoachName = (session: any): string => {
 
   return 'Coach';
 };
+
+// In-memory sets to track locally started and completed sessions during current app runtime
+const locallyStartedSessionIds = new Set<string>();
+const locallyCompletedSessionIds = new Set<string>();
+
+export const markSessionAsLocallyStarted = (sessionId: string) => {
+  if (sessionId) {
+    locallyStartedSessionIds.add(String(sessionId));
+    locallyCompletedSessionIds.delete(String(sessionId));
+  }
+};
+
+export const isLocallyStartedSession = (sessionId: string): boolean => {
+  return locallyStartedSessionIds.has(String(sessionId));
+};
+
+export const markSessionAsLocallyCompleted = (sessionId: string) => {
+  if (sessionId) {
+    locallyCompletedSessionIds.add(String(sessionId));
+    locallyStartedSessionIds.delete(String(sessionId));
+  }
+};
+
+export const isLocallyCompletedSession = (sessionId: string): boolean => {
+  return locallyCompletedSessionIds.has(String(sessionId));
+};
+
+export interface SessionTimingInfo {
+  startDateTime: Date | null;
+  endDateTime: Date | null;
+  minutesUntilStart: number;
+  isWithinStartWindow: boolean;
+  isOver: boolean;
+  timingLabel: string;
+}
+
+/**
+ * Resolves session start and end Date objects, and calculates timing flags:
+ * - isWithinStartWindow: true if session starts within 15 min or has reached start time
+ * - isOver: true if session end time has passed
+ * - timingLabel: human-friendly text like "Starts in 15 min", "Starts in 2h", "Session Ended"
+ */
+export const getSessionTimingInfo = (session: any): SessionTimingInfo => {
+  const now = new Date();
+  let startDateTime: Date | null = null;
+  let endDateTime: Date | null = null;
+
+  if (!session) {
+    return {
+      startDateTime: null,
+      endDateTime: null,
+      minutesUntilStart: 99999,
+      isWithinStartWindow: false,
+      isOver: false,
+      timingLabel: ''
+    };
+  }
+
+  // 1. Resolve date
+  const rawDate = 
+    session.slot?.date || 
+    session.date || 
+    session.slotDate || 
+    session.startDate || 
+    session.bookingDate ||
+    session.createdAt;
+
+  let year = now.getFullYear();
+  let month = now.getMonth();
+  let day = now.getDate();
+
+  if (rawDate) {
+    if (rawDate instanceof Date) {
+      year = rawDate.getFullYear();
+      month = rawDate.getMonth();
+      day = rawDate.getDate();
+    } else if (typeof rawDate === 'string') {
+      const match = rawDate.trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+      if (match) {
+        year = parseInt(match[1], 10);
+        month = parseInt(match[2], 10) - 1;
+        day = parseInt(match[3], 10);
+      } else {
+        const d = new Date(rawDate);
+        if (!isNaN(d.getTime())) {
+          year = d.getFullYear();
+          month = d.getMonth();
+          day = d.getDate();
+        }
+      }
+    }
+  }
+
+  // 2. Resolve start time & end time strings
+  let rawStartTime = 
+    session.startTime || 
+    session.slot?.startTime || 
+    session.schedule?.startTime || 
+    session.time;
+
+  let rawEndTime = 
+    session.endTime || 
+    session.slot?.endTime || 
+    session.schedule?.endTime;
+
+  if (typeof session.time === 'string' && session.time.includes('-')) {
+    const parts = session.time.split('-').map((p: string) => p.trim());
+    if (parts[0]) rawStartTime = parts[0];
+    if (parts[1]) rawEndTime = parts[1];
+  } else if (typeof session.timeRange === 'string' && session.timeRange.includes('-')) {
+    const parts = session.timeRange.split('-').map((p: string) => p.trim());
+    if (parts[0]) rawStartTime = parts[0];
+    if (parts[1]) rawEndTime = parts[1];
+  }
+
+  const parseTimeParts = (tStr: any): { h: number; m: number } | null => {
+    if (!tStr) return null;
+    if (tStr instanceof Date) {
+      return { h: tStr.getHours(), m: tStr.getMinutes() };
+    }
+    const str = String(tStr).trim();
+    if (str.includes('T')) {
+      const d = new Date(str);
+      if (!isNaN(d.getTime())) {
+        return { h: d.getHours(), m: d.getMinutes() };
+      }
+    }
+
+    const matchAmPm = str.match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
+    if (matchAmPm) {
+      let h = parseInt(matchAmPm[1], 10);
+      const m = parseInt(matchAmPm[2], 10);
+      const ampm = matchAmPm[3]?.toUpperCase();
+      if (ampm === 'PM' && h < 12) h += 12;
+      if (ampm === 'AM' && h === 12) h = 0;
+      return { h, m };
+    }
+
+    const matchSimple = str.match(/^(\d{1,2}):(\d{2})/);
+    if (matchSimple) {
+      return { h: parseInt(matchSimple[1], 10), m: parseInt(matchSimple[2], 10) };
+    }
+
+    const num = Number(str);
+    if (!isNaN(num) && num >= 0 && num <= 24) {
+      return { h: num, m: 0 };
+    }
+
+    return null;
+  };
+
+  const startParsed = parseTimeParts(rawStartTime);
+  if (startParsed) {
+    startDateTime = new Date(year, month, day, startParsed.h, startParsed.m, 0, 0);
+  }
+
+  const endParsed = parseTimeParts(rawEndTime);
+  if (endParsed) {
+    endDateTime = new Date(year, month, day, endParsed.h, endParsed.m, 0, 0);
+    if (startDateTime && endDateTime < startDateTime) {
+      endDateTime.setDate(endDateTime.getDate() + 1);
+    }
+  } else if (startDateTime) {
+    const durMins = Number(session.duration || session.slot?.duration || 60);
+    endDateTime = new Date(startDateTime.getTime() + (durMins > 0 ? durMins : 60) * 60 * 1000);
+  }
+
+  const nowMs = now.getTime();
+  let minutesUntilStart = 99999;
+  let isWithinStartWindow = false;
+  let isOver = false;
+  let timingLabel = '';
+
+  if (startDateTime) {
+    minutesUntilStart = Math.round((startDateTime.getTime() - nowMs) / 60000);
+
+    if (endDateTime && nowMs >= endDateTime.getTime()) {
+      isOver = true;
+      timingLabel = 'Session Ended';
+    } else if (minutesUntilStart <= 0) {
+      isWithinStartWindow = true;
+      timingLabel = 'Session Time Now';
+    } else if (minutesUntilStart <= 15) {
+      isWithinStartWindow = true;
+      timingLabel = `Starts in ${minutesUntilStart} min`;
+    } else if (minutesUntilStart < 60) {
+      isWithinStartWindow = false;
+      timingLabel = `Starts in ${minutesUntilStart} min`;
+    } else if (minutesUntilStart < 1440) {
+      const hrs = Math.floor(minutesUntilStart / 60);
+      const mins = minutesUntilStart % 60;
+      isWithinStartWindow = false;
+      timingLabel = mins > 0 ? `Starts in ${hrs}h ${mins}m` : `Starts in ${hrs}h`;
+    } else {
+      const days = Math.floor(minutesUntilStart / 1440);
+      isWithinStartWindow = false;
+      timingLabel = days === 1 ? 'Starts Tomorrow' : `Starts in ${days} days`;
+    }
+  }
+
+  return {
+    startDateTime,
+    endDateTime,
+    minutesUntilStart,
+    isWithinStartWindow,
+    isOver,
+    timingLabel
+  };
+};
+
+/**
+ * Checks if a session has ACTUALLY been started via OTP verification.
+ * A session can NEVER be considered "ongoing" without verified OTP or explicit start.
+ */
+export const isSessionActuallyStarted = (session: any): boolean => {
+  if (!session) return false;
+  const sid = String(session._id || session.id || '');
+  if (locallyCompletedSessionIds.has(sid)) return false;
+  if (locallyStartedSessionIds.has(sid)) return true;
+
+  const rawSt = (session.status || session.rawStatus || '').toString().toLowerCase().trim();
+  if (['completed', 'done', 'finished', 'ended', 'cancelled', 'canceled', 'declined', 'rejected', 'no_show'].includes(rawSt)) {
+    return false;
+  }
+
+  if (session.attendanceVerified === true || session.otpVerified === true || session.isStarted === true) {
+    return true;
+  }
+
+  const attSt = String(session.attendanceStatus || session.attendance_status || '').toLowerCase().trim();
+  if (attSt === 'verified' || attSt === 'checked_in' || attSt === 'present') {
+    return true;
+  }
+
+  if (session.startedAt && !session.endedAt) {
+    return true;
+  }
+
+  return false;
+};
+
+/**
+ * Checks if the session's scheduled end time has passed, meaning the session should be automatically completed.
+ */
+export const isSessionTimeOver = (session: any): boolean => {
+  if (!session) return false;
+  const sid = String(session._id || session.id || '');
+  if (locallyCompletedSessionIds.has(sid)) return true;
+
+  const rawSt = (session.status || session.rawStatus || '').toString().toLowerCase().trim();
+  if (['completed', 'done', 'finished', 'ended'].includes(rawSt)) {
+    return true;
+  }
+
+  const timing = getSessionTimingInfo(session);
+  return timing.isOver;
+};
+
+/**
+ * Central status normalizer that guarantees:
+ * 1. Sessions whose time is over are automatically categorized as 'completed'.
+ * 2. Sessions CANNOT be 'ongoing' unless OTP is verified / session actually started.
+ * 3. Confirmed sessions waiting for OTP entry remain 'accepted' / 'upcoming'.
+ */
+export const getNormalizedSessionStatus = (s: any): 'completed' | 'cancelled' | 'ongoing' | 'accepted' | 'requested' => {
+  if (!s) return 'requested';
+
+  const sid = String(s._id || s.id || '');
+  if (locallyCompletedSessionIds.has(sid)) {
+    return 'completed';
+  }
+
+  const st = (
+    s.status || 
+    s.rawStatus || 
+    s.bookingStatus || 
+    s.slotStatus || 
+    s.state || 
+    s.slot?.status || 
+    ''
+  ).toString().toLowerCase().trim();
+
+  // 1. Explicit completed status
+  if (st === 'completed' || st === 'done' || st === 'finished' || st === 'ended') {
+    return 'completed';
+  }
+
+  // 2. Timing-based automatic completion: if scheduled session time has passed
+  if (isSessionTimeOver(s)) {
+    return 'completed';
+  }
+
+  // 3. Cancelled status
+  if (st === 'cancelled' || st === 'canceled' || st === 'declined' || st === 'rejected' || st === 'no_show' || st === 'no-show') {
+    return 'cancelled';
+  }
+
+  // 4. Ongoing: ONLY if actually started with verified OTP
+  if (isSessionActuallyStarted(s)) {
+    return 'ongoing';
+  }
+
+  // 5. Confirmed/Accepted/Upcoming
+  if (st === 'confirmed' || st === 'accepted' || st === 'approved' || st === 'upcoming' || st === 'paid' || st === 'ongoing') {
+    return 'accepted';
+  }
+
+  return 'requested';
+};

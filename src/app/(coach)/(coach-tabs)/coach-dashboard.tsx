@@ -1,5 +1,5 @@
-import React, { useRef, useEffect } from 'react';
-import { View, ScrollView, TouchableOpacity, Modal, Image, Dimensions } from 'react-native';
+import React, { useRef, useEffect, useState } from 'react';
+import { View, ScrollView, TouchableOpacity, Modal, Image, Dimensions, Alert, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
@@ -7,7 +7,22 @@ import { useRouter, useNavigation } from 'expo-router';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore, showThemedModal, useCommunityAttendanceStore } from '@/store';
-import { resolveSessionTime, resolveSessionDate, resolveSessionSport, resolveSessionTitle, resolveSessionLocation, resolveStudentName, formatSingleTime } from '@/utils/sessionFormatter';
+import { 
+  resolveSessionTime, 
+  resolveSessionDate, 
+  resolveSessionSport, 
+  resolveSessionTitle, 
+  resolveSessionLocation, 
+  resolveStudentName, 
+  formatSingleTime,
+  getSessionTimingInfo,
+  isSessionActuallyStarted,
+  isSessionTimeOver,
+  getNormalizedSessionStatus,
+  markSessionAsLocallyCompleted,
+  isLocallyCompletedSession
+} from '@/utils/sessionFormatter';
+import { SessionOtpVerificationModal } from '@/components/shared/SessionOtpVerificationModal';
 import { normalizeBanners, handleBannerNavigation } from '@/utils/bannerHelpers';
 import { 
   normalizeCoachPrograms, 
@@ -44,6 +59,13 @@ export default function CoachDashboard() {
   const [activeSessionProgramId, setActiveSessionProgramId] = React.useState<string | null>(null);
   const [startingAttendanceLoading, setStartingAttendanceLoading] = React.useState<string | null>(null);
   const [endingAttendanceLoading, setEndingAttendanceLoading] = React.useState<string | null>(null);
+  const [selectedSessionForOtp, setSelectedSessionForOtp] = React.useState<any | null>(null);
+
+  const [, setClockTick] = React.useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setClockTick(t => t + 1), 30000);
+    return () => clearInterval(timer);
+  }, []);
 
   const { selectedLocationId, user } = useAuthStore();
 
@@ -116,15 +138,64 @@ export default function CoachDashboard() {
       queryClient.invalidateQueries({ queryKey: ['coachDashboard'] });
       queryClient.invalidateQueries({ queryKey: ['segmentedSessions'] });
       if (variables.status === 'accepted') {
-        alert('Booking Request Accepted! Moved to Upcoming Sessions.');
+        Alert.alert('Request Accepted', 'Booking Request Accepted! Moved to Upcoming Sessions.');
       } else if (variables.status === 'cancelled') {
-        alert('Booking Request Declined.');
+        Alert.alert('Request Declined', 'Booking Request Declined.');
       }
     },
     onError: (err: any) => {
-      alert(err?.response?.data?.message || 'Failed to update session status');
+      Alert.alert('Error', err?.response?.data?.message || 'Failed to update session status');
     }
   });
+
+  const endSessionMutation = useMutation({
+    mutationFn: async (sessionId: string) => {
+      markSessionAsLocallyCompleted(sessionId);
+      try {
+        const res = await api.put(`/coach-app/sessions/${sessionId}/end`);
+        return res.data;
+      } catch (err: any) {
+        if (err?.response?.status === 404) {
+          try {
+            const fallbackRes = await api.put(`/coaches/my/sessions/${sessionId}/status`, { status: 'completed' });
+            return fallbackRes.data;
+          } catch {
+            const fallbackRes2 = await api.put(`/bookings/${sessionId}/status`, { status: 'completed' });
+            return fallbackRes2.data;
+          }
+        }
+        throw err;
+      }
+    },
+    onSuccess: async () => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['coachSessions'] }),
+        queryClient.invalidateQueries({ queryKey: ['segmentedSessions'] }),
+        queryClient.invalidateQueries({ queryKey: ['coachDashboard'] }),
+        queryClient.invalidateQueries({ queryKey: ['walletSummary'] })
+      ]);
+      Alert.alert('Session Completed', 'The session has concluded successfully and is now in Completed sessions!');
+    },
+    onError: (err: any) => {
+      const msg = err?.response?.data?.message || err?.message || 'Could not end session. Please try again.';
+      Alert.alert('Notice', msg);
+    }
+  });
+
+  const handleEndSessionPress = (session: any) => {
+    Alert.alert(
+      'Complete Session',
+      `Are you sure you want to conclude the coaching session for ${session.name}?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        { 
+          text: 'Complete Session', 
+          style: 'default',
+          onPress: () => endSessionMutation.mutate(session.id)
+        }
+      ]
+    );
+  };
 
   const { data: communitiesResponse, refetch: refetchCommunities } = useQuery({
     queryKey: ['coachCommunities'],
@@ -321,6 +392,8 @@ export default function CoachDashboard() {
     else if (normStatus === 'cancelled') uiStatus = 'Cancelled';
     else uiStatus = 'Requested';
 
+    const timing = getSessionTimingInfo(session);
+
     return {
       id,
       name: studentName,
@@ -335,7 +408,9 @@ export default function CoachDashboard() {
       status: uiStatus,
       rawStatus: normStatus,
       delayStatus: session.delayStatus || '',
-      delayMinutes: session.delayMinutes || 0
+      delayMinutes: session.delayMinutes || 0,
+      timing,
+      rawSession: session
     };
   };
 
@@ -349,36 +424,7 @@ export default function CoachDashboard() {
   };
 
   const getNormalizedStatus = (s: any) => {
-    if (!s) return 'requested';
-    const st = (
-      s.status || 
-      s.rawStatus || 
-      s.bookingStatus || 
-      s.slotStatus || 
-      s.state || 
-      s.slot?.status || 
-      ''
-    ).toString().toLowerCase().trim();
-
-    if (st === 'completed' || st === 'done' || st === 'finished' || st === 'ended') return 'completed';
-    if (st === 'cancelled' || st === 'canceled' || st === 'declined' || st === 'rejected' || st === 'no_show' || st === 'no-show') return 'cancelled';
-    if (
-      st === 'ongoing' || 
-      st === 'active' || 
-      st === 'started' || 
-      st === 'in_progress' || 
-      st === 'in-progress' || 
-      st === 'session_started' || 
-      st === 'live' ||
-      s.attendanceVerified === true ||
-      s.attendanceStatus?.toString().toLowerCase() === 'verified' ||
-      (!!s.startedAt && !s.endedAt)
-    ) {
-      return 'ongoing';
-    }
-    if (st === 'confirmed' || st === 'accepted' || st === 'approved' || st === 'upcoming') return 'accepted';
-    
-    return 'requested';
+    return getNormalizedSessionStatus(s);
   };
 
   const rawDashboardUpcoming = Array.isArray(dashboardData?.data?.upcomingSessions) ? dashboardData.data.upcomingSessions : [];
@@ -398,8 +444,12 @@ export default function CoachDashboard() {
 
     let chosenStatus = s.status || prev.status || defaultStatus;
     if (defaultStatus === 'ongoing' || prev.status === 'ongoing') {
-      chosenStatus = 'ongoing';
-    } else if (defaultStatus === 'completed' || prev.status === 'completed') {
+      if (isSessionActuallyStarted(s) || isSessionActuallyStarted(prev)) {
+        chosenStatus = 'ongoing';
+      } else {
+        chosenStatus = s.status || prev.status || 'accepted';
+      }
+    } else if (defaultStatus === 'completed' || prev.status === 'completed' || isSessionTimeOver(s) || isSessionTimeOver(prev)) {
       chosenStatus = 'completed';
     }
 
@@ -436,6 +486,19 @@ export default function CoachDashboard() {
   }).map(mapSessionToUI));
   const currentSessionsList = dedupe(rawSessions.filter((s: any) => getNormalizedStatus(s) === 'ongoing').map(mapSessionToUI));
   const completedSessionsList = dedupe(rawSessions.filter((s: any) => getNormalizedStatus(s) === 'completed').map(mapSessionToUI));
+
+  // Automatically trigger backend session completion sync if scheduled session time has passed
+  useEffect(() => {
+    rawSessions.forEach((s: any) => {
+      const sid = s._id || s.id;
+      if (sid && isSessionTimeOver(s) && !isLocallyCompletedSession(sid)) {
+        markSessionAsLocallyCompleted(sid);
+        api.put(`/coach-app/sessions/${sid}/end`).catch(() => {
+          api.put(`/coaches/my/sessions/${sid}/status`, { status: 'completed' }).catch(() => {});
+        });
+      }
+    });
+  }, [rawSessions]);
 
   const learningTips = [
     {
@@ -804,27 +867,84 @@ export default function CoachDashboard() {
                         </TouchableOpacity>
                       </View>
                     ) : (
-                      <TouchableOpacity
-                        onPress={() => router.push({
-                          pathname: '/session-summary',
-                          params: { 
-                            id: session.id,
-                            status: 'accepted',
-                            studentName: session.name,
-                            date: session.date,
-                            time: session.time,
-                            location: session.location,
-                            price: session.price,
-                            coachSport: session.sport,
-                            sessionTitle: session.title
-                          }
-                        })}
-                        className="w-full py-3 rounded-2xl bg-[#0F2C59] items-center justify-center shadow-xs active:opacity-80 mt-2"
-                      >
-                        <Typography variant="subtitle2" style={{ color: '#FFFFFF' }} weight="bold" className="text-xs font-outfit-bold">
-                          View Details / Verify OTP
-                        </Typography>
-                      </TouchableOpacity>
+                      <View className="pt-2 border-t border-gray-100">
+                        {session.timing?.isWithinStartWindow ? (
+                          <>
+                            <View className="bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-xl mb-2 flex-row items-center">
+                              <Ionicons name="time-outline" size={14} color="#D97706" className="mr-1.5" />
+                              <Typography variant="caption" className="text-amber-800 text-[11px] font-outfit-medium flex-1">
+                                {session.timing.minutesUntilStart > 0 
+                                  ? `Session starts in ${session.timing.minutesUntilStart} min. Enter OTP to start.`
+                                  : 'Session time reached. Enter OTP to start.'}
+                              </Typography>
+                            </View>
+
+                            <TouchableOpacity
+                              onPress={() => setSelectedSessionForOtp({
+                                id: session.id,
+                                studentName: session.name,
+                                sport: session.sport,
+                                date: session.date,
+                                time: session.time,
+                                type: session.name.includes(',') ? 'group' : 'individual'
+                              })}
+                              className="w-full py-3 rounded-2xl bg-[#FF5100] flex-row items-center justify-center shadow-xs active:opacity-80"
+                            >
+                              <Ionicons name="key-outline" size={16} color="#FFFFFF" className="mr-2" />
+                              <Typography variant="subtitle2" style={{ color: '#FFFFFF' }} weight="bold" className="text-xs font-outfit-bold">
+                                Enter OTP & Start Session
+                              </Typography>
+                            </TouchableOpacity>
+
+                            <TouchableOpacity
+                              onPress={() => router.push({
+                                pathname: '/session-summary',
+                                params: { 
+                                  id: session.id,
+                                  status: 'accepted',
+                                  studentName: session.name,
+                                  date: session.date,
+                                  time: session.time,
+                                  location: session.location,
+                                  price: session.price,
+                                  coachSport: session.sport,
+                                  sessionTitle: session.title
+                                }
+                              })}
+                              className="w-full py-2 items-center justify-center mt-1"
+                            >
+                              <Typography variant="caption" color="muted" weight="medium" className="text-[11px] font-outfit">
+                                View Details
+                              </Typography>
+                            </TouchableOpacity>
+                          </>
+                        ) : (
+                          <>
+                            <View className="bg-blue-50 border border-blue-200 px-3 py-1.5 rounded-xl mb-2 flex-row items-center">
+                              <Ionicons name="time-outline" size={14} color="#2563EB" className="mr-1.5" />
+                              <Typography variant="caption" className="text-blue-800 text-[11px] font-outfit-medium flex-1">
+                                {session.timing?.minutesUntilStart < 60
+                                  ? `Session starts in ${session.timing.minutesUntilStart} min. OTP entry opens at -15m.`
+                                  : `Session ${session.timing?.timingLabel.toLowerCase() || 'upcoming'}. OTP entry opens at -15m.`}
+                              </Typography>
+                            </View>
+
+                            <TouchableOpacity
+                              onPress={() => {
+                                Alert.alert(
+                                  'Upcoming Session',
+                                  `This session is scheduled for ${session.time} (${session.timing?.timingLabel || ''}).\n\nThe athlete/parent has the 4-digit attendance OTP on their booking.\n\nYou can enter the OTP to start the session 15 minutes before the scheduled start time.`
+                                );
+                              }}
+                              className="w-full py-3 rounded-2xl bg-[#0F2C59] items-center justify-center shadow-xs active:opacity-80"
+                            >
+                              <Typography variant="subtitle2" style={{ color: '#FFFFFF' }} weight="bold" className="text-xs font-outfit-bold">
+                                {session.timing?.minutesUntilStart < 60 ? `Starts in ${session.timing.minutesUntilStart}m` : (session.timing?.timingLabel || 'Upcoming')} • View Details
+                              </Typography>
+                            </TouchableOpacity>
+                          </>
+                        )}
+                      </View>
                     )}
                   </View>
                 );
@@ -902,26 +1022,45 @@ export default function CoachDashboard() {
                     </View>
                   </View>
 
-                  <TouchableOpacity
-                    onPress={() => router.push({
-                      pathname: '/session-summary',
-                      params: { 
-                        id: session.id,
-                        status: 'ongoing',
-                        studentName: session.name,
-                        date: session.date,
-                        time: session.time,
-                        location: session.location,
-                        price: session.price,
-                        coachSport: session.sport
-                      }
-                    })}
-                    className="w-full py-3 rounded-2xl bg-[#0F2C59] items-center justify-center shadow-xs active:opacity-80"
-                  >
-                    <Typography variant="subtitle2" style={{ color: '#FFFFFF' }} weight="bold" className="text-xs font-outfit-bold">
-                      View Details
-                    </Typography>
-                  </TouchableOpacity>
+                  <View className="gap-2">
+                    <TouchableOpacity
+                      disabled={endSessionMutation.isPending}
+                      onPress={() => handleEndSessionPress(session)}
+                      className="w-full py-3 rounded-2xl bg-emerald-600 flex-row items-center justify-center shadow-xs active:opacity-80"
+                    >
+                      {endSessionMutation.isPending && (endSessionMutation.variables as any) === session.id ? (
+                        <ActivityIndicator size="small" color="#FFFFFF" />
+                      ) : (
+                        <>
+                          <Ionicons name="checkmark-done-circle-outline" size={16} color="#FFFFFF" className="mr-1.5" />
+                          <Typography variant="subtitle2" style={{ color: '#FFFFFF' }} weight="bold" className="text-xs font-outfit-bold">
+                            Complete Session
+                          </Typography>
+                        </>
+                      )}
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      onPress={() => router.push({
+                        pathname: '/session-summary',
+                        params: { 
+                          id: session.id,
+                          status: 'ongoing',
+                          studentName: session.name,
+                          date: session.date,
+                          time: session.time,
+                          location: session.location,
+                          price: session.price,
+                          coachSport: session.sport
+                        }
+                      })}
+                      className="w-full py-2.5 rounded-2xl bg-gray-100 border border-gray-200 items-center justify-center shadow-xs active:opacity-80"
+                    >
+                      <Typography variant="subtitle2" color="secondary" weight="bold" className="text-xs font-outfit-bold text-gray-700">
+                        View Details
+                      </Typography>
+                    </TouchableOpacity>
+                  </View>
                 </View>
               ))}
             </ScrollView>
@@ -1540,6 +1679,24 @@ export default function CoachDashboard() {
           </View>
         </View>
       )}
+
+      <SessionOtpVerificationModal
+        visible={!!selectedSessionForOtp}
+        session={selectedSessionForOtp}
+        onClose={() => setSelectedSessionForOtp(null)}
+        onSuccess={async () => {
+          setSelectedSessionForOtp(null);
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['coachSessions'] }),
+            queryClient.invalidateQueries({ queryKey: ['segmentedSessions'] }),
+            queryClient.invalidateQueries({ queryKey: ['coachDashboard'] })
+          ]);
+          Alert.alert(
+            'Session Active!',
+            'Session attendance verified successfully! The session is now active in your Current sessions.'
+          );
+        }}
+      />
     </View>
   );
 }

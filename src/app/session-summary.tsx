@@ -8,7 +8,18 @@ import { useAuthStore } from '@/store';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { SessionOtpVerificationModal } from '@/components/shared/SessionOtpVerificationModal';
-import { resolveSessionTime, resolveSessionDate, resolveSessionSport, resolveSessionTitle, resolveSessionLocation, resolveStudentName } from '@/utils/sessionFormatter';
+import { 
+  resolveSessionTime, 
+  resolveSessionDate, 
+  resolveSessionSport, 
+  resolveSessionTitle, 
+  resolveSessionLocation, 
+  resolveStudentName,
+  getSessionTimingInfo,
+  isSessionActuallyStarted,
+  isSessionTimeOver,
+  markSessionAsLocallyCompleted
+} from '@/utils/sessionFormatter';
 
 export default function SessionSummaryScreen() {
   const insets = useSafeAreaInsets();
@@ -197,8 +208,22 @@ export default function SessionSummaryScreen() {
 
   const endSessionMutation = useMutation({
     mutationFn: async () => {
-      const res = await api.put(`/coach-app/sessions/${id}/end`);
-      return res.data;
+      if (id) markSessionAsLocallyCompleted(id);
+      try {
+        const res = await api.put(`/coach-app/sessions/${id}/end`);
+        return res.data;
+      } catch (err: any) {
+        if (err?.response?.status === 404) {
+          try {
+            const fallbackRes = await api.put(`/coaches/my/sessions/${id}/status`, { status: 'completed' });
+            return fallbackRes.data;
+          } catch {
+            const fallbackRes2 = await api.put(`/bookings/${id}/status`, { status: 'completed' });
+            return fallbackRes2.data;
+          }
+        }
+        throw err;
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
@@ -208,7 +233,7 @@ export default function SessionSummaryScreen() {
       Alert.alert('Session Completed', 'Session ended successfully!');
     },
     onError: (err: any) => {
-      const msg = err?.response?.data?.message || err?.message || 'Could not end session. At least 80% of scheduled duration must elapse.';
+      const msg = err?.response?.data?.message || err?.message || 'Could not end session. Please try again.';
       Alert.alert('Cannot End Session', msg);
     }
   });
@@ -305,16 +330,42 @@ export default function SessionSummaryScreen() {
           <>
             {!isCheckoutMode && (
               <View className="flex-row flex-wrap gap-2 mb-4">
-                <View className={`px-3 py-1.5 rounded-full ${
-                  statusParam === 'confirmed' ? 'bg-green-100' :
-                  statusParam === 'completed' ? 'bg-emerald-100' :
-                  statusParam === 'cancelled' ? 'bg-red-100' :
-                  'bg-orange-100'
-                }`}>
-                  <Typography variant="caption" weight="bold" className="font-outfit-bold text-xs text-gray-800">
-                    Status: {statusParam.toUpperCase()}
-                  </Typography>
-                </View>
+                {(() => {
+                  const effectiveSessionObj = existingBooking || {
+                    id,
+                    date,
+                    time,
+                    startTime: time,
+                    status: statusParam
+                  };
+                  const isActuallyStarted = isSessionActuallyStarted(effectiveSessionObj);
+                  const isTimeOver = isSessionTimeOver(effectiveSessionObj);
+
+                  let dispStatus = statusParam.toUpperCase();
+                  let badgeBg = 'bg-orange-100';
+
+                  if (isTimeOver || statusParam === 'completed') {
+                    dispStatus = 'COMPLETED';
+                    badgeBg = 'bg-emerald-100';
+                  } else if (statusParam === 'cancelled') {
+                    dispStatus = 'CANCELLED';
+                    badgeBg = 'bg-red-100';
+                  } else if (isActuallyStarted) {
+                    dispStatus = 'ONGOING';
+                    badgeBg = 'bg-red-100 border border-red-200';
+                  } else if (statusParam === 'confirmed' || statusParam === 'accepted' || statusParam === 'upcoming' || statusParam === 'ongoing') {
+                    dispStatus = 'CONFIRMED (PENDING OTP)';
+                    badgeBg = 'bg-green-100';
+                  }
+
+                  return (
+                    <View className={`px-3 py-1.5 rounded-full ${badgeBg}`}>
+                      <Typography variant="caption" weight="bold" className="font-outfit-bold text-xs text-gray-800">
+                        Status: {dispStatus}
+                      </Typography>
+                    </View>
+                  );
+                })()}
 
                 {existingBooking?.paymentStatus && (
                   <View className={`px-3 py-1.5 rounded-full ${existingBooking.paymentStatus === 'paid' ? 'bg-blue-100' : 'bg-gray-200'}`}>
@@ -630,7 +681,21 @@ export default function SessionSummaryScreen() {
 
       <View className="p-4 bg-white border-t border-gray-100" style={{ paddingBottom: Math.max(insets.bottom + 16, 28) }}>
         {isCoach ? (
-          (statusParam === 'confirmed' || statusParam === 'accepted') ? (
+          (isSessionTimeOver(existingBooking || { date, time, startTime: time }) || statusParam === 'completed') ? (
+            <View className="bg-emerald-50 border border-emerald-200 py-3.5 px-4 rounded-xl items-center flex-row justify-center">
+              <Ionicons name="checkmark-circle" size={20} color="#047857" className="mr-2" />
+              <Typography variant="subtitle2" className="text-emerald-800 font-bold font-outfit-bold">
+                Session Completed
+              </Typography>
+            </View>
+          ) : isSessionActuallyStarted(existingBooking || { id, status: statusParam }) ? (
+            <Button 
+              title="End / Complete Session" 
+              onPress={() => endSessionMutation.mutate()}
+              isLoading={endSessionMutation.isPending}
+              variant="primary"
+            />
+          ) : (statusParam === 'confirmed' || statusParam === 'accepted' || statusParam === 'upcoming' || statusParam === 'ongoing') ? (
             <View className="gap-2">
               <Button 
                 title="Verify OTP & Start Session" 
@@ -653,20 +718,6 @@ export default function SessionSummaryScreen() {
                   />
                 </View>
               </View>
-            </View>
-          ) : statusParam === 'ongoing' ? (
-            <Button 
-              title="End Session" 
-              onPress={() => endSessionMutation.mutate()}
-              isLoading={endSessionMutation.isPending}
-              variant="primary"
-            />
-          ) : statusParam === 'completed' ? (
-            <View className="bg-emerald-50 border border-emerald-200 py-3.5 px-4 rounded-xl items-center flex-row justify-center">
-              <Ionicons name="checkmark-circle" size={20} color="#047857" className="mr-2" />
-              <Typography variant="subtitle2" className="text-emerald-800 font-bold font-outfit-bold">
-                Session Completed
-              </Typography>
             </View>
           ) : statusParam === 'cancelled' ? (
             <View className="bg-red-50 border border-red-200 py-3.5 px-4 rounded-xl items-center flex-row justify-center">

@@ -7,7 +7,7 @@ import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { getTournamentBanner } from '@/utils/tournamentImages';
-import { isTournamentCompleted } from '@/utils/tournamentHelpers';
+import { isTournamentCompleted, isTournamentRegistrationClosed } from '@/utils/tournamentHelpers';
 
 export default function TournamentsScreen() {
   const router = useRouter();
@@ -49,6 +49,10 @@ export default function TournamentsScreen() {
   const filteredTournaments = rawTournaments.filter((t: any) => {
     // Exclude tournaments that are completed or whose end date and time have passed
     if (isTournamentCompleted(t)) {
+      return false;
+    }
+    // Exclude tournaments where registrations are closed or registration deadline has passed
+    if (isTournamentRegistrationClosed(t)) {
       return false;
     }
     const nameMatch = (t.name || t.title || '').toLowerCase().includes(searchQuery.toLowerCase());

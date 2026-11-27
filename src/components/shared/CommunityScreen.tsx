@@ -476,6 +476,33 @@ export default function CommunityScreen() {
             },
             "theme": {
               "color": "#FF5100"
+            },
+            "config": {
+              "display": {
+                "blocks": {
+                  "upi": {
+                    "name": "Pay via UPI",
+                    "instruments": [
+                      {
+                        "method": "upi",
+                        "flows": ["intent", "collect", "qr"]
+                      }
+                    ]
+                  },
+                  "other": {
+                    "name": "Cards, NetBanking & Wallets",
+                    "instruments": [
+                      { "method": "card" },
+                      { "method": "netbanking" },
+                      { "method": "wallet" }
+                    ]
+                  }
+                },
+                "sequence": ["block.upi", "block.other"],
+                "preferences": {
+                  "show_default_blocks": true
+                }
+              }
             }
           };
 

@@ -443,6 +443,85 @@ export const processTournamentRegistrations = ({
 };
 
 /**
+ * Parses raw date and optional time into a Date object.
+ * If isEndOfDay is true and no specific non-zero time was provided, defaults to 23:59:59.999.
+ */
+export const parseTournamentDateTime = (rawDate: any, rawTime?: any, isEndOfDay: boolean = true): Date | null => {
+  if (!rawDate) return null;
+  try {
+    let parsedDateTime: Date | null = null;
+
+    if (rawDate instanceof Date) {
+      parsedDateTime = new Date(rawDate.getTime());
+    } else if (typeof rawDate === 'string') {
+      const trimmed = rawDate.trim();
+      // Check if it has an explicit time part (ISO 'T' or space) with non-zero hours/minutes
+      if (trimmed.includes('T') || trimmed.includes(' ')) {
+        const parsed = new Date(trimmed);
+        if (!isNaN(parsed.getTime())) {
+          const hasNonZeroTime = parsed.getHours() !== 0 || parsed.getMinutes() !== 0 || parsed.getSeconds() !== 0;
+          if (hasNonZeroTime && !rawTime) {
+            parsedDateTime = parsed;
+          }
+        }
+      }
+
+      if (!parsedDateTime) {
+        let datePart = trimmed.split('T')[0].split(' ')[0];
+        if (datePart && datePart.includes('-')) {
+          const [y, m, d] = datePart.split('-').map(Number);
+          if (y && m && d) {
+            let hours = isEndOfDay ? 23 : 0;
+            let minutes = isEndOfDay ? 59 : 0;
+            let seconds = isEndOfDay ? 59 : 0;
+            let ms = isEndOfDay ? 999 : 0;
+
+            if (rawTime && typeof rawTime === 'string') {
+              const trimmedTime = rawTime.trim();
+              const isPM = /pm/i.test(trimmedTime);
+              const isAM = /am/i.test(trimmedTime);
+              const cleanTime = trimmedTime.replace(/[^\d:]/g, '');
+              const timeParts = cleanTime.split(':').map(Number);
+
+              if (timeParts.length >= 1 && !isNaN(timeParts[0])) {
+                hours = timeParts[0];
+                minutes = timeParts.length >= 2 && !isNaN(timeParts[1]) ? timeParts[1] : 0;
+                seconds = timeParts.length >= 3 && !isNaN(timeParts[2]) ? timeParts[2] : 0;
+                ms = 0;
+
+                if (isPM && hours < 12) {
+                  hours += 12;
+                } else if (isAM && hours === 12) {
+                  hours = 0;
+                }
+              }
+            }
+
+            parsedDateTime = new Date(y, m - 1, d, hours, minutes, seconds, ms);
+          }
+        }
+      }
+
+      if (!parsedDateTime) {
+        const fallback = new Date(trimmed);
+        if (!isNaN(fallback.getTime())) {
+          parsedDateTime = fallback;
+        }
+      }
+    } else if (typeof rawDate === 'number') {
+      const parsed = new Date(rawDate);
+      if (!isNaN(parsed.getTime())) {
+        parsedDateTime = parsed;
+      }
+    }
+
+    return parsedDateTime;
+  } catch {
+    return null;
+  }
+};
+
+/**
  * Checks whether a tournament is completed / ended based on status or end date & time.
  */
 export const isTournamentCompleted = (tournament: any): boolean => {
@@ -468,73 +547,164 @@ export const isTournamentCompleted = (tournament: any): boolean => {
   const dateTarget = rawEndDate || rawStartDate;
   if (!dateTarget) return false;
 
-  try {
-    let endDateTime: Date | null = null;
-
-    // If dateTarget is a date string with time e.g. "2026-11-20T17:00:00"
-    if (typeof dateTarget === 'string' && (dateTarget.includes('T') || dateTarget.includes(' '))) {
-      const parsed = new Date(dateTarget);
-      if (!isNaN(parsed.getTime())) {
-        const hasTime = parsed.getHours() !== 0 || parsed.getMinutes() !== 0;
-        if (hasTime && !rawEndTime) {
-          endDateTime = parsed;
-        }
-      }
-    }
-
-    // If no specific time was in the date string, combine date part with rawEndTime (or default to end of day)
-    if (!endDateTime) {
-      let datePart = typeof dateTarget === 'string' ? dateTarget.split('T')[0] : '';
-      if (!datePart && dateTarget instanceof Date) {
-        datePart = dateTarget.toISOString().split('T')[0];
-      }
-
-      if (datePart && datePart.includes('-')) {
-        const [y, m, d] = datePart.split('-').map(Number);
-        if (y && m && d) {
-          let hours = 23;
-          let minutes = 59;
-          let seconds = 59;
-
-          if (rawEndTime && typeof rawEndTime === 'string') {
-            const trimmedTime = rawEndTime.trim();
-            const isPM = /pm/i.test(trimmedTime);
-            const isAM = /am/i.test(trimmedTime);
-            const cleanTime = trimmedTime.replace(/[^\d:]/g, '');
-            const timeParts = cleanTime.split(':').map(Number);
-
-            if (timeParts.length >= 1 && !isNaN(timeParts[0])) {
-              hours = timeParts[0];
-              minutes = timeParts.length >= 2 && !isNaN(timeParts[1]) ? timeParts[1] : 0;
-              seconds = timeParts.length >= 3 && !isNaN(timeParts[2]) ? timeParts[2] : 0;
-
-              if (isPM && hours < 12) {
-                hours += 12;
-              } else if (isAM && hours === 12) {
-                hours = 0;
-              }
-            }
-          }
-
-          endDateTime = new Date(y, m - 1, d, hours, minutes, seconds);
-        }
-      }
-    }
-
-    // Fallback: standard Date parsing
-    if (!endDateTime) {
-      const fallback = new Date(dateTarget);
-      if (!isNaN(fallback.getTime())) {
-        endDateTime = fallback;
-      }
-    }
-
-    if (endDateTime && !isNaN(endDateTime.getTime())) {
-      return endDateTime.getTime() < now.getTime();
-    }
-  } catch {
-    // If parse error, do not drop tournament
+  const endDateTime = parseTournamentDateTime(dateTarget, rawEndTime, true);
+  if (endDateTime && !isNaN(endDateTime.getTime())) {
+    return endDateTime.getTime() < now.getTime();
   }
 
   return false;
+};
+
+/**
+ * Checks whether registration for a tournament is closed.
+ * Considers:
+ * 1. Completed / concluded tournaments
+ * 2. Explicit boolean flags (registrationClosed, isRegistrationClosed, isRegistrationOpen === false, etc.)
+ * 3. Status string matches ('registration_closed', 'closed', etc.)
+ * 4. Registration deadline / end date (registrationEndDate, registrationDeadline, etc.)
+ * 5. Tournament start date (tournaments already underway do not accept registrations)
+ * 6. Capacity limits (maxTeams or categories full)
+ */
+export const isTournamentRegistrationClosed = (tournament: any): boolean => {
+  if (!tournament) return false;
+
+  // 1. If tournament itself is completed, registrations are closed
+  if (isTournamentCompleted(tournament)) {
+    return true;
+  }
+
+  // 2. Direct boolean flags
+  if (
+    tournament.registrationClosed === true ||
+    tournament.isRegistrationClosed === true ||
+    tournament.registration_closed === true ||
+    tournament.is_registration_closed === true ||
+    tournament.isRegistrationOpen === false ||
+    tournament.registrationOpen === false ||
+    tournament.is_registration_open === false ||
+    tournament.registration_open === false ||
+    tournament.canRegister === false ||
+    tournament.isRegisterable === false ||
+    tournament.allowRegistration === false ||
+    tournament.allowRegistrations === false ||
+    tournament.isFull === true ||
+    tournament.capacityFull === true
+  ) {
+    return true;
+  }
+
+  // 3. Status string checks
+  const status = String(tournament.status || tournament.state || '').toLowerCase().trim();
+  const closedStatuses = [
+    'registration_closed',
+    'registration-closed',
+    'registrationclosed',
+    'reg_closed',
+    'closed',
+    'completed',
+    'past',
+    'finished',
+    'ended',
+    'archived',
+    'cancelled',
+    'inactive',
+    'full',
+    'suspended'
+  ];
+  if (closedStatuses.includes(status)) {
+    return true;
+  }
+
+  const regStatus = String(
+    tournament.registrationStatus || 
+    tournament.registration_status || 
+    tournament.registrationState || 
+    tournament.regStatus || 
+    ''
+  ).toLowerCase().trim();
+
+  if (['closed', 'ended', 'past', 'finished', 'completed', 'cancelled', 'inactive', 'stopped', 'full'].includes(regStatus)) {
+    return true;
+  }
+
+  const now = new Date();
+
+  // 4. Registration End Date / Deadline checks
+  const rawRegEndDate = 
+    tournament.registrationEndDate || 
+    tournament.registration_end_date || 
+    tournament.registrationDeadline || 
+    tournament.registration_deadline || 
+    tournament.registrationEnd || 
+    tournament.registration_end || 
+    tournament.lastDateToRegister || 
+    tournament.last_date_to_register || 
+    tournament.registrationCloseDate || 
+    tournament.registration_close_date || 
+    tournament.regEndDate || 
+    tournament.reg_end_date || 
+    tournament.regDeadline;
+
+  const rawRegEndTime = 
+    tournament.registrationEndTime || 
+    tournament.registration_end_time || 
+    tournament.regEndTime;
+
+  if (rawRegEndDate) {
+    const regDeadline = parseTournamentDateTime(rawRegEndDate, rawRegEndTime, true);
+    if (regDeadline && !isNaN(regDeadline.getTime())) {
+      if (regDeadline.getTime() <= now.getTime()) {
+        return true;
+      }
+    }
+  }
+
+  // 5. If no explicit registration deadline is set, check tournament start date.
+  // Sports tournaments do not accept new registrations once the tournament has already started.
+  const rawStartDate = tournament.startDate || tournament.start_date || tournament.tournamentStartDate || tournament.from_date || tournament.date;
+  const rawStartTime = tournament.startTime || tournament.start_time || tournament.time;
+  if (!rawRegEndDate && rawStartDate) {
+    const startDateTime = parseTournamentDateTime(rawStartDate, rawStartTime, false);
+    if (startDateTime && !isNaN(startDateTime.getTime())) {
+      if (startDateTime.getTime() <= now.getTime()) {
+        return true;
+      }
+    }
+  }
+
+  // 6. Capacity check: if maxTeams is reached
+  if (
+    typeof tournament.maxTeams === 'number' &&
+    typeof tournament.registeredTeams === 'number' &&
+    tournament.maxTeams > 0 &&
+    tournament.registeredTeams >= tournament.maxTeams
+  ) {
+    return true;
+  }
+
+  // 7. Check if all categories have capacity full
+  if (Array.isArray(tournament.categories) && tournament.categories.length > 0) {
+    const allCategoriesFull = tournament.categories.every((c: any) => {
+      if (!c || typeof c !== 'object') return false;
+      if (c.isFull === true || c.capacityFull === true || c.isClosed === true) return true;
+      const cap = Number(c.capacity || c.maxCapacity || c.maxPlayers || c.maxTeams || 0);
+      const registered = Number(c.registeredCount || c.registeredPlayers || c.registeredTeams || c.totalRegistrations || 0);
+      return cap > 0 && registered >= cap;
+    });
+    if (allCategoriesFull) {
+      return true;
+    }
+  }
+
+  return false;
+};
+
+/**
+ * Helper to determine if a tournament should be visible in explore/register lists.
+ */
+export const shouldShowTournamentInExplore = (tournament: any): boolean => {
+  if (!tournament) return false;
+  if (isTournamentCompleted(tournament)) return false;
+  if (isTournamentRegistrationClosed(tournament)) return false;
+  return true;
 };

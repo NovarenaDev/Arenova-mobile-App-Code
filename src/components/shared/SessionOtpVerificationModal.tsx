@@ -15,6 +15,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
 import { api } from '@/services/api';
+import { markSessionAsLocallyStarted } from '@/utils/sessionFormatter';
 
 export interface SessionOtpModalProps {
   visible: boolean;
@@ -77,7 +78,19 @@ export function SessionOtpVerificationModal({ visible, onClose, session, onSucce
     setIsVerifying(true);
 
     try {
-      await api.put(`/coach-app/sessions/${sessionId}/start`, { otp: trimmedOtp });
+      // 1. Try official attendance verification endpoint
+      try {
+        await api.put(`/coach-app/sessions/${sessionId}/attendance`, { otp: trimmedOtp });
+      } catch (errAtt: any) {
+        if (errAtt?.response?.status === 404) {
+          // Fallback to /start endpoint
+          await api.put(`/coach-app/sessions/${sessionId}/start`, { otp: trimmedOtp });
+        } else {
+          throw errAtt;
+        }
+      }
+
+      markSessionAsLocallyStarted(sessionId);
       setIsVerifying(false);
       setIsSuccess(true);
       setTimeout(() => {
@@ -88,6 +101,7 @@ export function SessionOtpVerificationModal({ visible, onClose, session, onSucce
       if (err?.response?.status === 404) {
         try {
           await api.post(`/coach-app/sessions/${sessionId}/start`, { otp: trimmedOtp });
+          markSessionAsLocallyStarted(sessionId);
           setIsVerifying(false);
           setIsSuccess(true);
           setTimeout(() => {

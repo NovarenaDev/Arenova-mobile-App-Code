@@ -16,7 +16,8 @@ import {
   normalizeInvoices,
   invoiceMatchesRegistration,
   isTournamentInvoice,
-  isTournamentCompleted
+  isTournamentCompleted,
+  isTournamentRegistrationClosed
 } from '@/utils/deletedTournaments';
 
 export default function TournamentDetailsScreen() {
@@ -38,6 +39,9 @@ export default function TournamentDetailsScreen() {
   const [registerError, setRegisterError] = useState<string | null>(null);
 
   const [isProcessingPayment, setIsProcessingPayment] = useState(false);
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<'standard' | 'upi_id' | 'qr'>('standard');
+  const [upiId, setUpiId] = useState('');
+  const [upiError, setUpiError] = useState<string | null>(null);
   const [isRazorpayModalVisible, setIsRazorpayModalVisible] = useState(false);
   const [razorpayOrder, setRazorpayOrder] = useState<{
     orderId: string;
@@ -237,6 +241,15 @@ export default function TournamentDetailsScreen() {
       return;
     }
 
+    if (isTournamentRegistrationClosed(tournament)) {
+      Alert.alert(
+        'Registrations Closed',
+        'Registrations for this tournament are currently closed.',
+        [{ text: 'OK' }]
+      );
+      return;
+    }
+
     if (existingConfirmedReg) {
       const registeredPhone = existingConfirmedReg.phone || existingConfirmedReg.mobileNumber || user?.phone || '';
       Alert.alert(
@@ -287,11 +300,28 @@ export default function TournamentDetailsScreen() {
 
   const handleInitiatePayment = async () => {
     setRegisterError(null);
+
+    const fee = getCategoryFee(selectedCategory);
+    if (fee > 0 && selectedPaymentMethod === 'upi_id') {
+      const cleanUpi = upiId.trim();
+      if (!cleanUpi) {
+        setUpiError('Please enter your UPI ID');
+        return;
+      }
+      if (!cleanUpi.includes('@') || cleanUpi.indexOf('@') === 0 || cleanUpi.indexOf('@') === cleanUpi.length - 1) {
+        setUpiError('Please enter a valid UPI ID (e.g. name@okhdfcbank or 9876543210@paytm)');
+        return;
+      }
+      if (/\s/.test(cleanUpi)) {
+        setUpiError('UPI ID cannot contain spaces');
+        return;
+      }
+    }
+
     setIsProcessingPayment(true);
 
     const categoryIdVal = selectedCategory?._id || selectedCategory?.id || selectedCategory?.name || selectedCategory;
     const categoryNameVal = typeof selectedCategory === 'string' ? selectedCategory : (selectedCategory?.name || selectedCategory?.title || 'Open Division');
-    const fee = getCategoryFee(selectedCategory);
 
     const payload: any = {
       categoryId: categoryIdVal,
@@ -616,7 +646,181 @@ export default function TournamentDetailsScreen() {
     const cleanPhone = (regPhone || user?.phone || '').replace(/\D/g, '').slice(-10);
     const cleanName = regName || user?.name || 'Athlete';
     const cleanEmail = regEmail || user?.email || '';
+    const cleanUpi = upiId.trim();
     const isRealOrderId = !!(razorpayOrder.orderId && razorpayOrder.orderId.startsWith('order_') && !razorpayOrder.orderId.startsWith('order_tourn_'));
+
+    if (selectedPaymentMethod === 'qr' || selectedPaymentMethod === 'upi_id') {
+      const isQr = selectedPaymentMethod === 'qr';
+      return `
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta name="viewport" content="width=750, initial-scale=0.52, maximum-scale=2.0, user-scalable=yes" />
+          <script>
+            (function() {
+              try {
+                var w = 1024;
+                var h = 768;
+                Object.defineProperty(window.screen, 'width', { get: function() { return w; } });
+                Object.defineProperty(window.screen, 'availWidth', { get: function() { return w; } });
+                Object.defineProperty(window.screen, 'height', { get: function() { return h; } });
+                Object.defineProperty(window.screen, 'availHeight', { get: function() { return h; } });
+                Object.defineProperty(window, 'innerWidth', { get: function() { return w; } });
+                Object.defineProperty(window, 'outerWidth', { get: function() { return w; } });
+                Object.defineProperty(window, 'innerHeight', { get: function() { return h; } });
+                Object.defineProperty(window, 'outerHeight', { get: function() { return h; } });
+                Object.defineProperty(navigator, 'userAgent', { get: function() { return 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36'; } });
+                Object.defineProperty(navigator, 'platform', { get: function() { return 'MacIntel'; } });
+                Object.defineProperty(navigator, 'maxTouchPoints', { get: function() { return 0; } });
+              } catch(e) {}
+            })();
+          </script>
+          <style>
+            html, body {
+              margin: 0;
+              padding: 0;
+              width: 100%;
+              height: 100%;
+              background-color: #0F2C59;
+              display: flex;
+              justify-content: center;
+              align-items: center;
+              font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+              overflow: auto;
+              -webkit-overflow-scrolling: touch;
+            }
+            .loader-container {
+              text-align: center;
+              color: #ffffff;
+              padding: 24px;
+            }
+            .spinner {
+              border: 4px solid rgba(255, 255, 255, 0.2);
+              width: 44px;
+              height: 44px;
+              border-radius: 50%;
+              border-left-color: #FF5100;
+              animation: spin 1s linear infinite;
+              margin: 0 auto 16px auto;
+            }
+            @keyframes spin {
+              0% { transform: rotate(0deg); }
+              100% { transform: rotate(360deg); }
+            }
+            iframe.razorpay-checkout-frame {
+              max-width: 100vw !important;
+              max-height: 100vh !important;
+            }
+          </style>
+          <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+        </head>
+        <body>
+          <div class="loader-container">
+            <div class="spinner"></div>
+            <h3 style="margin: 0 0 8px 0; font-size: 18px;">
+              ${isQr ? 'Generating Dynamic UPI QR Code...' : 'Sending UPI Payment Request...'}
+            </h3>
+            <p style="margin: 0; font-size: 13px; opacity: 0.85;">
+              ${isQr ? 'Scan with Google Pay, PhonePe, Paytm or BHIM on your other phone' : `Collect request sent to ${cleanUpi}. Please approve in your UPI app.`}
+            </p>
+          </div>
+          <script>
+            var options = {
+              "key": ${JSON.stringify(razorpayOrder.keyId)},
+              "amount": ${razorpayOrder.amount},
+              "currency": "INR",
+              "name": "Arenova Tournaments",
+              "description": ${JSON.stringify(tournament?.name || 'Tournament Registration')},
+              "handler": function (response){
+                window.ReactNativeWebView.postMessage(JSON.stringify({
+                  status: 'success',
+                  razorpay_payment_id: response.razorpay_payment_id,
+                  razorpay_order_id: response.razorpay_order_id || ${JSON.stringify(razorpayOrder.orderId)},
+                  razorpay_signature: response.razorpay_signature || ''
+                }));
+              },
+              "modal": {
+                "ondismiss": function(){
+                  window.ReactNativeWebView.postMessage(JSON.stringify({ status: 'cancelled' }));
+                }
+              },
+              "prefill": {
+                "name": ${JSON.stringify(cleanName)},
+                "email": ${JSON.stringify(cleanEmail)},
+                "contact": ${JSON.stringify(cleanPhone)},
+                ${!isQr && cleanUpi ? `"method": "upi", "vpa": ${JSON.stringify(cleanUpi)}` : ''}
+              },
+              "theme": {
+                "color": "#FF5100"
+              },
+              "config": {
+                "display": {
+                  "blocks": {
+                    ${isQr ? `
+                    "upi_qr": {
+                      "name": "Scan UPI QR Code",
+                      "instruments": [
+                        {
+                          "method": "upi",
+                          "flows": ["qr"]
+                        }
+                      ]
+                    },
+                    "upi_collect": {
+                      "name": "Or Enter UPI ID",
+                      "instruments": [
+                        {
+                          "method": "upi",
+                          "flows": ["collect"]
+                        }
+                      ]
+                    }
+                    ` : `
+                    "upi_collect": {
+                      "name": "UPI Payment Request",
+                      "instruments": [
+                        {
+                          "method": "upi",
+                          "flows": ["collect"]
+                        }
+                      ]
+                    },
+                    "upi_qr": {
+                      "name": "Or Scan QR Code",
+                      "instruments": [
+                        {
+                          "method": "upi",
+                          "flows": ["qr"]
+                        }
+                      ]
+                    }
+                    `}
+                  },
+                  "sequence": ${isQr ? '["block.upi_qr", "block.upi_collect"]' : '["block.upi_collect", "block.upi_qr"]'},
+                  "preferences": {
+                    "show_default_blocks": false
+                  }
+                }
+              }
+            };
+            if (${JSON.stringify(isRealOrderId)}) {
+              options.order_id = ${JSON.stringify(razorpayOrder.orderId)};
+            }
+            var rzp1 = new Razorpay(options);
+            rzp1.on('payment.failed', function (response){
+              window.ReactNativeWebView.postMessage(JSON.stringify({
+                status: 'failed',
+                error: response.error
+              }));
+            });
+            window.onload = function() {
+              rzp1.open();
+            };
+          </script>
+        </body>
+        </html>
+      `;
+    }
 
     return `
       <!DOCTYPE html>
@@ -663,6 +867,33 @@ export default function TournamentDetailsScreen() {
             },
             "theme": {
               "color": "#FF5100"
+            },
+            "config": {
+              "display": {
+                "blocks": {
+                  "upi": {
+                    "name": "Pay via UPI",
+                    "instruments": [
+                      {
+                        "method": "upi",
+                        "flows": ["intent", "collect", "qr"]
+                      }
+                    ]
+                  },
+                  "other": {
+                    "name": "Cards, NetBanking & Wallets",
+                    "instruments": [
+                      { "method": "card" },
+                      { "method": "netbanking" },
+                      { "method": "wallet" }
+                    ]
+                  }
+                },
+                "sequence": ["block.upi", "block.other"],
+                "preferences": {
+                  "show_default_blocks": true
+                }
+              }
             }
           };
 
@@ -832,9 +1063,9 @@ export default function TournamentDetailsScreen() {
                     Standard division open for all participants.
                   </Typography>
                 </View>
-                <View className="bg-primary px-4 py-2 rounded-full shadow-sm">
-                  <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-xs">
-                    Register
+                <View className={`${(isTournamentCompleted(tournament) || isTournamentRegistrationClosed(tournament)) ? 'bg-gray-200' : 'bg-primary'} px-4 py-2 rounded-full shadow-sm`}>
+                  <Typography variant="caption" color={(isTournamentCompleted(tournament) || isTournamentRegistrationClosed(tournament)) ? 'muted' : 'white'} weight="bold" className="font-outfit-bold text-xs">
+                    {(isTournamentCompleted(tournament) || isTournamentRegistrationClosed(tournament)) ? 'Closed' : 'Register'}
                   </Typography>
                 </View>
               </TouchableOpacity>
@@ -842,6 +1073,7 @@ export default function TournamentDetailsScreen() {
               categories.map((cat: any, idx: number) => {
                 const catName = typeof cat === 'string' ? cat : (cat.name || cat.title || `Category ${idx + 1}`);
                 const catFee = typeof cat === 'object' && cat.fee !== undefined ? `₹${cat.fee}` : null;
+                const isCatClosed = isTournamentCompleted(tournament) || isTournamentRegistrationClosed(tournament);
 
                 return (
                   <TouchableOpacity
@@ -865,9 +1097,9 @@ export default function TournamentDetailsScreen() {
                         {catFee}
                       </Typography>
                     )}
-                    <View className="bg-primary px-3.5 py-2 rounded-full shadow-sm">
-                      <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-xs">
-                        Register
+                    <View className={`${isCatClosed ? 'bg-gray-200' : 'bg-primary'} px-3.5 py-2 rounded-full shadow-sm`}>
+                      <Typography variant="caption" color={isCatClosed ? 'muted' : 'white'} weight="bold" className="font-outfit-bold text-xs">
+                        {isCatClosed ? 'Closed' : 'Register'}
                       </Typography>
                     </View>
                   </TouchableOpacity>
@@ -915,6 +1147,13 @@ export default function TournamentDetailsScreen() {
             <Ionicons name="time-outline" size={18} color="#6B7280" style={{ marginRight: 6 }} />
             <Typography variant="body2" color="muted" weight="bold" className="font-outfit-bold">
               Tournament Ended
+            </Typography>
+          </View>
+        ) : isTournamentRegistrationClosed(tournament) ? (
+          <View className="px-6 py-3.5 bg-gray-200 rounded-full flex-row items-center">
+            <Ionicons name="close-circle-outline" size={18} color="#6B7280" style={{ marginRight: 6 }} />
+            <Typography variant="body2" color="muted" weight="bold" className="font-outfit-bold">
+              Registrations Closed
             </Typography>
           </View>
         ) : (
@@ -1243,8 +1482,177 @@ export default function TournamentDetailsScreen() {
                     </View>
                   </View>
 
+                  {getCategoryFee(selectedCategory) > 0 && (
+                    <View className="bg-white rounded-2xl p-4 mb-5 border border-gray-200 shadow-sm">
+                      <Typography variant="subtitle2" color="secondary" weight="bold" className="mb-3 font-outfit-bold">
+                        Select Payment Method
+                      </Typography>
+
+                      {/* Option 1: Standard Razorpay */}
+                      <TouchableOpacity 
+                        onPress={() => setSelectedPaymentMethod('standard')}
+                        activeOpacity={0.8}
+                        className={`p-3.5 rounded-xl border-2 mb-2.5 ${
+                          selectedPaymentMethod === 'standard' ? 'bg-orange-50/50 border-primary' : 'bg-white border-gray-200'
+                        }`}
+                      >
+                        <View className="flex-row items-center justify-between">
+                          <View className="flex-row items-center flex-1 mr-2">
+                            <View className={`w-9 h-9 rounded-full items-center justify-center mr-2.5 ${
+                              selectedPaymentMethod === 'standard' ? 'bg-orange-100' : 'bg-gray-100'
+                            }`}>
+                              <Ionicons name="card" size={18} color={selectedPaymentMethod === 'standard' ? '#FF5100' : '#6B7280'} />
+                            </View>
+                            <View className="flex-1">
+                              <Typography variant="body2" color="secondary" weight="bold" className="font-outfit-bold text-xs">
+                                UPI Apps & Cards (This Phone)
+                              </Typography>
+                              <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+                                Google Pay, PhonePe, Cards on this device
+                              </Typography>
+                            </View>
+                          </View>
+                          <View className={`w-5 h-5 rounded-full items-center justify-center ${
+                            selectedPaymentMethod === 'standard' ? 'bg-primary' : 'border border-gray-300'
+                          }`}>
+                            {selectedPaymentMethod === 'standard' && <Ionicons name="checkmark" size={12} color="white" />}
+                          </View>
+                        </View>
+                      </TouchableOpacity>
+
+                      {/* Option 2: Enter UPI ID */}
+                      <TouchableOpacity 
+                        onPress={() => setSelectedPaymentMethod('upi_id')}
+                        activeOpacity={0.8}
+                        className={`p-3.5 rounded-xl border-2 mb-2.5 ${
+                          selectedPaymentMethod === 'upi_id' ? 'bg-orange-50/50 border-primary' : 'bg-white border-gray-200'
+                        }`}
+                      >
+                        <View className="flex-row items-center justify-between">
+                          <View className="flex-row items-center flex-1 mr-2">
+                            <View className={`w-9 h-9 rounded-full items-center justify-center mr-2.5 ${
+                              selectedPaymentMethod === 'upi_id' ? 'bg-orange-100' : 'bg-gray-100'
+                            }`}>
+                              <Ionicons name="at" size={18} color={selectedPaymentMethod === 'upi_id' ? '#FF5100' : '#6B7280'} />
+                            </View>
+                            <View className="flex-1">
+                              <Typography variant="body2" color="secondary" weight="bold" className="font-outfit-bold text-xs">
+                                Enter UPI ID / VPA
+                              </Typography>
+                              <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+                                Send payment request to another phone
+                              </Typography>
+                            </View>
+                          </View>
+                          <View className={`w-5 h-5 rounded-full items-center justify-center ${
+                            selectedPaymentMethod === 'upi_id' ? 'bg-primary' : 'border border-gray-300'
+                          }`}>
+                            {selectedPaymentMethod === 'upi_id' && <Ionicons name="checkmark" size={12} color="white" />}
+                          </View>
+                        </View>
+
+                        {selectedPaymentMethod === 'upi_id' && (
+                          <View className="mt-3 pt-3 border-t border-orange-100">
+                            <Typography variant="caption" weight="medium" color="secondary" className="font-outfit-medium mb-1 text-[11px]">
+                              Enter UPI ID (e.g. mobile@upi, name@okhdfcbank)
+                            </Typography>
+                            <TextInput
+                              placeholder="yourname@okhdfcbank"
+                              value={upiId}
+                              onChangeText={(txt) => {
+                                setUpiId(txt.trim());
+                                if (upiError) setUpiError(null);
+                              }}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              keyboardType="email-address"
+                              leftIcon={<Ionicons name="at-circle-outline" size={18} color="#FF5100" />}
+                              error={upiError || undefined}
+                            />
+                            
+                            <View className="flex-row flex-wrap gap-1.5 -mt-2 mb-2">
+                              {['@okhdfcbank', '@oksbi', '@paytm', '@ybl', '@upi'].map((suffix) => (
+                                <TouchableOpacity
+                                  key={suffix}
+                                  onPress={() => {
+                                    const base = upiId.includes('@') ? upiId.split('@')[0] : upiId;
+                                    setUpiId((base || 'username') + suffix);
+                                    if (upiError) setUpiError(null);
+                                  }}
+                                  className="bg-white border border-gray-200 px-2 py-0.5 rounded-full shadow-2xs"
+                                >
+                                  <Typography variant="caption" color="primary" weight="semibold" className="text-[10px] font-outfit-semibold">
+                                    {suffix}
+                                  </Typography>
+                                </TouchableOpacity>
+                              ))}
+                            </View>
+
+                            <View className="flex-row items-center bg-blue-50/80 p-2 rounded-lg border border-blue-100">
+                              <Ionicons name="information-circle" size={16} color="#2563EB" style={{ marginRight: 6 }} />
+                              <Typography variant="caption" color="secondary" className="font-outfit text-[11px] flex-1">
+                                A collect request will be sent to this UPI ID to approve on your other device.
+                              </Typography>
+                            </View>
+                          </View>
+                        )}
+                      </TouchableOpacity>
+
+                      {/* Option 3: Scan QR Code */}
+                      <TouchableOpacity 
+                        onPress={() => setSelectedPaymentMethod('qr')}
+                        activeOpacity={0.8}
+                        className={`p-3.5 rounded-xl border-2 mb-2 ${
+                          selectedPaymentMethod === 'qr' ? 'bg-orange-50/50 border-primary' : 'bg-white border-gray-200'
+                        }`}
+                      >
+                        <View className="flex-row items-center justify-between">
+                          <View className="flex-row items-center flex-1 mr-2">
+                            <View className={`w-9 h-9 rounded-full items-center justify-center mr-2.5 ${
+                              selectedPaymentMethod === 'qr' ? 'bg-orange-100' : 'bg-gray-100'
+                            }`}>
+                              <Ionicons name="qr-code" size={18} color={selectedPaymentMethod === 'qr' ? '#FF5100' : '#6B7280'} />
+                            </View>
+                            <View className="flex-1">
+                              <Typography variant="body2" color="secondary" weight="bold" className="font-outfit-bold text-xs">
+                                Scan & Pay with QR Code
+                              </Typography>
+                              <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+                                Display QR code to scan with another phone
+                              </Typography>
+                            </View>
+                          </View>
+                          <View className={`w-5 h-5 rounded-full items-center justify-center ${
+                            selectedPaymentMethod === 'qr' ? 'bg-primary' : 'border border-gray-300'
+                          }`}>
+                            {selectedPaymentMethod === 'qr' && <Ionicons name="checkmark" size={12} color="white" />}
+                          </View>
+                        </View>
+
+                        {selectedPaymentMethod === 'qr' && (
+                          <View className="mt-2.5 pt-2.5 border-t border-orange-100">
+                            <View className="flex-row items-center bg-emerald-50 p-2 rounded-lg border border-emerald-100">
+                              <Ionicons name="scan-circle" size={18} color="#059669" style={{ marginRight: 6 }} />
+                              <Typography variant="caption" color="secondary" className="font-outfit text-[11px] flex-1">
+                                Razorpay will display a live QR code on screen. Open Google Pay, PhonePe, Paytm or BHIM on your other device and scan to pay.
+                              </Typography>
+                            </View>
+                          </View>
+                        )}
+                      </TouchableOpacity>
+                    </View>
+                  )}
+
                   <Button
-                    title={getCategoryFee(selectedCategory) > 0 ? `Pay ₹${getCategoryFee(selectedCategory)} via Razorpay` : "Confirm Free Registration"}
+                    title={
+                      getCategoryFee(selectedCategory) > 0
+                        ? selectedPaymentMethod === 'qr'
+                          ? `Show QR Code to Pay (₹${getCategoryFee(selectedCategory)})`
+                          : selectedPaymentMethod === 'upi_id'
+                          ? `Send Payment Request (₹${getCategoryFee(selectedCategory)})`
+                          : `Pay ₹${getCategoryFee(selectedCategory)} via Razorpay`
+                        : "Confirm Free Registration"
+                    }
                     onPress={handleInitiatePayment}
                     isLoading={isProcessingPayment}
                     className="mb-3 shadow-sm"
@@ -1278,10 +1686,18 @@ export default function TournamentDetailsScreen() {
               </View>
               <View className="flex-1">
                 <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold text-sm">
-                  Complete Payment
+                  {selectedPaymentMethod === 'qr' 
+                    ? 'Scan QR Code to Pay' 
+                    : selectedPaymentMethod === 'upi_id' 
+                    ? 'Approve Payment on UPI App' 
+                    : 'Complete Payment'}
                 </Typography>
                 <Typography variant="caption" color="light" className="font-outfit opacity-75 text-[11px]">
-                  Razorpay 256-bit Secure Checkout
+                  {selectedPaymentMethod === 'qr'
+                    ? 'Scan using Google Pay, PhonePe, Paytm on other phone'
+                    : selectedPaymentMethod === 'upi_id'
+                    ? `Payment request sent to ${upiId.trim()}`
+                    : 'Razorpay 256-bit Secure Checkout'}
                 </Typography>
               </View>
             </View>
@@ -1295,20 +1711,39 @@ export default function TournamentDetailsScreen() {
             </TouchableOpacity>
           </View>
 
-          <View style={{ flex: 1, backgroundColor: '#F9FAFB', paddingBottom: insets.bottom }}>
+          <View style={{ flex: 1, backgroundColor: selectedPaymentMethod !== 'standard' ? '#0F2C59' : '#F9FAFB', paddingBottom: insets.bottom }}>
             {razorpayOrder && (
               <WebView
+                key={`${selectedPaymentMethod}_${razorpayOrder.orderId}`}
                 source={{ html: generateRazorpayHtml() }}
                 onMessage={handleRazorpayMessage}
                 javaScriptEnabled={true}
                 domStorageEnabled={true}
-                style={{ flex: 1, backgroundColor: '#F9FAFB' }}
+                userAgent={
+                  selectedPaymentMethod !== 'standard' 
+                    ? "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36" 
+                    : undefined
+                }
+                onShouldStartLoadWithRequest={(request) => {
+                  if (selectedPaymentMethod !== 'standard') {
+                    if (request.url.startsWith('upi:') || request.url.startsWith('intent:')) {
+                      return false;
+                    }
+                  }
+                  return true;
+                }}
+                scalesPageToFit={true}
+                style={{ flex: 1, backgroundColor: selectedPaymentMethod !== 'standard' ? '#0F2C59' : '#F9FAFB' }}
                 startInLoadingState={true}
                 renderLoading={() => (
                   <View className="absolute inset-0 items-center justify-center bg-[#F9FAFB]">
                     <ActivityIndicator size="large" color="#FF5100" />
                     <Typography variant="body2" color="secondary" weight="bold" className="font-outfit-bold mt-3">
-                      Connecting to Razorpay...
+                      {selectedPaymentMethod === 'qr'
+                        ? 'Generating QR Code...'
+                        : selectedPaymentMethod === 'upi_id'
+                        ? 'Sending UPI Request...'
+                        : 'Connecting to Razorpay...'}
                     </Typography>
                   </View>
                 )}
