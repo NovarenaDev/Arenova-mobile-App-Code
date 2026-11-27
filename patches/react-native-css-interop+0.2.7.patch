@@ -1,5 +1,5 @@
 diff --git a/node_modules/react-native-css-interop/dist/runtime/native/render-component.js b/node_modules/react-native-css-interop/dist/runtime/native/render-component.js
-index 88d2ec1..5d7c607 100644
+index 88d2ec1..7f3e219 100644
 --- a/node_modules/react-native-css-interop/dist/runtime/native/render-component.js
 +++ b/node_modules/react-native-css-interop/dist/runtime/native/render-component.js
 @@ -65,7 +65,7 @@ function renderComponent(baseComponent, state, props, possiblyAnimatedProps, var
@@ -54,11 +54,16 @@ index 88d2ec1..5d7c607 100644
      if (animatedCache.has(Component)) {
          return animatedCache.get(Component);
      }
-@@ -138,21 +150,31 @@ function createAnimatedComponent(Component) {
--function printUpgradeWarning(warning, originalProps) {
+@@ -119,25 +136,35 @@ function createAnimatedComponent(Component) {
+     return AnimatedComponent;
+ }
+ function printUpgradeWarning(warning, originalProps) {
 -    console.log(`CssInterop upgrade warning.\n\n${warning}.\n\nThis warning was caused by a component with the props:\n${stringify(originalProps)}\n\nIf adding or removing sibling components caused this warning you should add a unique "key" prop to your components. https://react.dev/learn/rendering-lists#keeping-list-items-in-order-with-key\n`);
--}
--function stringify(object) {
++    try {
++        console.warn(`CssInterop upgrade warning.\n\n${warning}`);
++    } catch (_) {}
+ }
+ function stringify(object) {
 -    const seen = new WeakSet();
 -    return JSON.stringify(object, function replace(_, value) {
 -        if (!(value !== null && typeof value === "object")) {
@@ -75,13 +80,6 @@ index 88d2ec1..5d7c607 100644
 -        seen.delete(value);
 -        return newValue;
 -    }, 2);
--}
-+function printUpgradeWarning(warning, originalProps) {
-+    try {
-+        console.warn(`CssInterop upgrade warning.\n\n${warning}`);
-+    } catch (_) {}
-+}
-+function stringify(object) {
 +    try {
 +        const seen = new WeakSet();
 +        return JSON.stringify(object, function replace(key, value) {
@@ -106,15 +104,21 @@ index 88d2ec1..5d7c607 100644
 +    } catch (_) {
 +        return "[Props]";
 +    }
-+}
+ }
+ function getDebugReplacer() {
+     const seen = new WeakSet();
 diff --git a/node_modules/react-native-css-interop/dist/runtime/third-party-libs/react-native-safe-area-context.native.js b/node_modules/react-native-css-interop/dist/runtime/third-party-libs/react-native-safe-area-context.native.js
-index 9e06e30..c7ecb65 100644
+index ee4b7a7..9fc097a 100644
 --- a/node_modules/react-native-css-interop/dist/runtime/third-party-libs/react-native-safe-area-context.native.js
 +++ b/node_modules/react-native-css-interop/dist/runtime/third-party-libs/react-native-safe-area-context.native.js
-@@ -8,2 +8,3 @@ let safeAreaProviderShim;
+@@ -6,6 +6,7 @@ const react_native_1 = require("react-native");
+ const styles_1 = require("../native/styles");
+ let safeAreaProviderShim;
  function maybeHijackSafeAreaProvider(type) {
 +    if (!type) return type;
      const name = type.displayName || type.name;
+     if (react_native_1.Platform.OS !== "web" && name === "SafeAreaProvider") {
+         safeAreaProviderShim ||= shimFactory(type);
 diff --git a/node_modules/react-native-css-interop/dist/runtime/web/color-scheme.js b/node_modules/react-native-css-interop/dist/runtime/web/color-scheme.js
 index 4030060..1e57374 100644
 --- a/node_modules/react-native-css-interop/dist/runtime/web/color-scheme.js
@@ -133,24 +137,33 @@ index 4030060..1e57374 100644
          if (value === "system") {
              colorSchemeObservable.set(undefined);
 diff --git a/node_modules/react-native-css-interop/dist/runtime/wrap-jsx.js b/node_modules/react-native-css-interop/dist/runtime/wrap-jsx.js
-index b89c565..7ea923d 100644
+index ef8c26e..046986e 100644
 --- a/node_modules/react-native-css-interop/dist/runtime/wrap-jsx.js
 +++ b/node_modules/react-native-css-interop/dist/runtime/wrap-jsx.js
-@@ -7,2 +7,5 @@ function wrapJSX(jsx) {
+@@ -5,6 +5,9 @@ const api_1 = require("./api");
+ const react_native_safe_area_context_1 = require("./third-party-libs/react-native-safe-area-context");
+ function wrapJSX(jsx) {
      return function (type, props, ...rest) {
 +        if (!type) {
 +            return null;
 +        }
          if (type === "react-native-css-interop-jsx-pragma-check") {
-@@ -20,2 +23,9 @@ function wrapJSX(jsx) {
+             return true;
          }
+@@ -17,7 +20,15 @@ function wrapJSX(jsx) {
+         else {
+             type = api_1.interopComponents.get(type) ?? type;
+         }
+-        return jsx.call(jsx, type, props, ...rest);
 +        if (!type) {
 +            return null;
 +        }
 +        try {
-             return jsx.call(jsx, type, props, ...rest);
++            return jsx.call(jsx, type, props, ...rest);
 +        } catch (e) {
 +            console.warn("wrapJSX caught render error for component:", (type && (type.displayName || type.name || typeof type)), e && e.message);
 +            return null;
 +        }
      };
+ }
+ //# sourceMappingURL=wrap-jsx.js.map
