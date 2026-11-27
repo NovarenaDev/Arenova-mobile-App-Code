@@ -125,6 +125,82 @@ export default function SelectDateScreen() {
     }
   }
 
+  const isSlotPastOrLate = (dateStr: string, startTimeStr: string): boolean => {
+    if (!dateStr || !startTimeStr) return false;
+
+    const dateParts = dateStr.split('T')[0].split('-').map(Number);
+    if (dateParts.length < 3) return false;
+    const [year, month, day] = dateParts;
+
+    const now = new Date();
+    const todayYear = now.getFullYear();
+    const todayMonth = now.getMonth() + 1;
+    const todayDay = now.getDate();
+
+    // If the slot date is strictly before today, it's past
+    if (
+      year < todayYear ||
+      (year === todayYear && month < todayMonth) ||
+      (year === todayYear && month === todayMonth && day < todayDay)
+    ) {
+      return true;
+    }
+
+    // If the slot date is in the future, it's NOT past
+    if (
+      year > todayYear ||
+      (year === todayYear && month > todayMonth) ||
+      (year === todayYear && month === todayMonth && day > todayDay)
+    ) {
+      return false;
+    }
+
+    // The slot date is TODAY: check whether slot start time has already passed or started
+    let hours = 0;
+    let minutes = 0;
+
+    const trimmed = startTimeStr.trim();
+    const isPM = /pm/i.test(trimmed);
+    const isAM = /am/i.test(trimmed);
+    const cleanTime = trimmed.replace(/[^\d:]/g, '');
+    const parts = cleanTime.split(':').map(Number);
+
+    if (parts.length >= 1 && !isNaN(parts[0])) {
+      hours = parts[0];
+      minutes = parts.length >= 2 && !isNaN(parts[1]) ? parts[1] : 0;
+
+      if (isPM && hours < 12) {
+        hours += 12;
+      } else if (isAM && hours === 12) {
+        hours = 0;
+      }
+    }
+
+    const slotStartDateTime = new Date(year, month - 1, day, hours, minutes, 0, 0);
+
+    // If slot start time has already passed (e.g. 6 PM when it's 6:15 PM), hold/exclude it
+    return slotStartDateTime.getTime() <= now.getTime();
+  };
+
+  const availableSlots = slots.filter((slot) => {
+    // 1. Exclude slots that have already started or are in the past
+    if (isSlotPastOrLate(selectedDate, slot.startTime)) {
+      return false;
+    }
+    // 2. Exclude cancelled, completed, or past slots
+    const status = String(slot.status || '').toLowerCase();
+    if (status === 'cancelled' || status === 'completed' || status === 'past') {
+      return false;
+    }
+    return true;
+  });
+
+  React.useEffect(() => {
+    if (selectedSlotId && !availableSlots.some(s => (s._id || s.id) === selectedSlotId)) {
+      setSelectedSlotId(null);
+    }
+  }, [selectedDate, availableSlots, selectedSlotId]);
+
   const formatSlotTime = (timeStr: string) => {
     if (!timeStr) return '';
     if (timeStr.includes('AM') || timeStr.includes('PM')) return timeStr;
@@ -148,7 +224,13 @@ export default function SelectDateScreen() {
       return;
     }
 
-    const selectedSlot = slots.find(s => (s._id || s.id) === selectedSlotId);
+    const selectedSlot = availableSlots.find(s => (s._id || s.id) === selectedSlotId);
+    if (!selectedSlot) {
+      Alert.alert('Slot Unavailable', 'This time slot has already passed or is no longer available. Please select an upcoming slot.');
+      setSelectedSlotId(null);
+      return;
+    }
+
     const resolvedSport = selectedSlot?.sport || selectedSlot?.sportName || coachSport;
     const slotPrice = (selectedSlot?.pricePerPerson ?? selectedSlot?.price ?? 500).toString();
     const timeFormatted = `${selectedSlot?.startTime} - ${selectedSlot?.endTime}`;
@@ -188,7 +270,7 @@ export default function SelectDateScreen() {
     }
   };
 
-  const selectedSlot = slots.find(s => (s._id || s.id) === selectedSlotId);
+  const selectedSlot = availableSlots.find(s => (s._id || s.id) === selectedSlotId);
   const activeSlotSport = selectedSlot 
     ? resolveSessionSport(selectedSlot, coach) 
     : coachSport;
@@ -272,16 +354,16 @@ export default function SelectDateScreen() {
 
             {isLoadingSlots ? (
               <ActivityIndicator size="small" color="#FF5100" className="my-6" />
-            ) : slots.length === 0 ? (
+            ) : availableSlots.length === 0 ? (
               <View className="py-6 items-center">
                 <Ionicons name="time-outline" size={28} color="#9CA3AF" className="mb-2" />
                 <Typography variant="caption" color="muted" align="center" className="font-outfit">
-                  No slots available on this date.
+                  No upcoming slots available on this date.
                 </Typography>
               </View>
             ) : (
               <View className="flex-row flex-wrap gap-2 pt-2">
-                {slots.map((slot) => {
+                {availableSlots.map((slot) => {
                   const isSelected = selectedSlotId === (slot._id || slot.id);
                   const displayPrice = slot.pricePerPerson ?? slot.price;
                   const isFull = slot.capacity !== undefined && slot.bookedCount !== undefined && slot.bookedCount >= slot.capacity;

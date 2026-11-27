@@ -15,7 +15,8 @@ import {
   getConfirmedTournamentIds,
   normalizeInvoices,
   invoiceMatchesRegistration,
-  isTournamentInvoice
+  isTournamentInvoice,
+  isTournamentCompleted
 } from '@/utils/deletedTournaments';
 
 export default function TournamentDetailsScreen() {
@@ -227,6 +228,15 @@ export default function TournamentDetailsScreen() {
   };
 
   const handleOpenRegisterModal = (cat?: any) => {
+    if (isTournamentCompleted(tournament)) {
+      Alert.alert(
+        'Tournament Concluded',
+        'This tournament has already ended. Registrations are closed.',
+        [{ text: 'OK' }]
+      );
+      return;
+    }
+
     if (existingConfirmedReg) {
       const registeredPhone = existingConfirmedReg.phone || existingConfirmedReg.mobileNumber || user?.phone || '';
       Alert.alert(
@@ -900,6 +910,13 @@ export default function TournamentDetailsScreen() {
               Already Registered
             </Typography>
           </TouchableOpacity>
+        ) : isTournamentCompleted(tournament) ? (
+          <View className="px-6 py-3.5 bg-gray-200 rounded-full flex-row items-center">
+            <Ionicons name="time-outline" size={18} color="#6B7280" style={{ marginRight: 6 }} />
+            <Typography variant="body2" color="muted" weight="bold" className="font-outfit-bold">
+              Tournament Ended
+            </Typography>
+          </View>
         ) : (
           <Button
             title="Register Now"

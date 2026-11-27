@@ -441,3 +441,100 @@ export const processTournamentRegistrations = ({
     totalPaidAmount,
   };
 };
+
+/**
+ * Checks whether a tournament is completed / ended based on status or end date & time.
+ */
+export const isTournamentCompleted = (tournament: any): boolean => {
+  if (!tournament) return false;
+
+  // 1. Direct status flags
+  const status = String(tournament.status || tournament.state || '').toLowerCase().trim();
+  if (['completed', 'past', 'finished', 'closed', 'ended', 'archived', 'cancelled', 'inactive'].includes(status)) {
+    return true;
+  }
+  if (tournament.isCompleted === true || tournament.hasEnded === true || tournament.isClosed === true) {
+    return true;
+  }
+
+  const now = new Date();
+
+  // 2. Resolve target end date and end time
+  const rawEndDate = tournament.endDate || tournament.end_date || tournament.tournamentEndDate || tournament.to_date;
+  const rawStartDate = tournament.startDate || tournament.start_date || tournament.tournamentStartDate || tournament.from_date || tournament.date;
+  const rawEndTime = tournament.endTime || tournament.end_time || tournament.time;
+
+  // If neither start nor end date is provided, we cannot determine it has ended
+  const dateTarget = rawEndDate || rawStartDate;
+  if (!dateTarget) return false;
+
+  try {
+    let endDateTime: Date | null = null;
+
+    // If dateTarget is a date string with time e.g. "2026-11-20T17:00:00"
+    if (typeof dateTarget === 'string' && (dateTarget.includes('T') || dateTarget.includes(' '))) {
+      const parsed = new Date(dateTarget);
+      if (!isNaN(parsed.getTime())) {
+        const hasTime = parsed.getHours() !== 0 || parsed.getMinutes() !== 0;
+        if (hasTime && !rawEndTime) {
+          endDateTime = parsed;
+        }
+      }
+    }
+
+    // If no specific time was in the date string, combine date part with rawEndTime (or default to end of day)
+    if (!endDateTime) {
+      let datePart = typeof dateTarget === 'string' ? dateTarget.split('T')[0] : '';
+      if (!datePart && dateTarget instanceof Date) {
+        datePart = dateTarget.toISOString().split('T')[0];
+      }
+
+      if (datePart && datePart.includes('-')) {
+        const [y, m, d] = datePart.split('-').map(Number);
+        if (y && m && d) {
+          let hours = 23;
+          let minutes = 59;
+          let seconds = 59;
+
+          if (rawEndTime && typeof rawEndTime === 'string') {
+            const trimmedTime = rawEndTime.trim();
+            const isPM = /pm/i.test(trimmedTime);
+            const isAM = /am/i.test(trimmedTime);
+            const cleanTime = trimmedTime.replace(/[^\d:]/g, '');
+            const timeParts = cleanTime.split(':').map(Number);
+
+            if (timeParts.length >= 1 && !isNaN(timeParts[0])) {
+              hours = timeParts[0];
+              minutes = timeParts.length >= 2 && !isNaN(timeParts[1]) ? timeParts[1] : 0;
+              seconds = timeParts.length >= 3 && !isNaN(timeParts[2]) ? timeParts[2] : 0;
+
+              if (isPM && hours < 12) {
+                hours += 12;
+              } else if (isAM && hours === 12) {
+                hours = 0;
+              }
+            }
+          }
+
+          endDateTime = new Date(y, m - 1, d, hours, minutes, seconds);
+        }
+      }
+    }
+
+    // Fallback: standard Date parsing
+    if (!endDateTime) {
+      const fallback = new Date(dateTarget);
+      if (!isNaN(fallback.getTime())) {
+        endDateTime = fallback;
+      }
+    }
+
+    if (endDateTime && !isNaN(endDateTime.getTime())) {
+      return endDateTime.getTime() < now.getTime();
+    }
+  } catch {
+    // If parse error, do not drop tournament
+  }
+
+  return false;
+};
