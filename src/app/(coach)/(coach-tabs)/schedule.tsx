@@ -4,7 +4,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Typography, Card, Button, TextInput, ConfirmModal } from '@/components/ui';
 import { Calendar } from 'react-native-calendars';
 import { Ionicons } from '@expo/vector-icons';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store';
 
@@ -60,6 +60,7 @@ const parseTimeAndDateToDateObject = (dateStr: any, timeStr: any): Date => {
 export default function ScheduleScreen() {
   const insets = useSafeAreaInsets();
   const { user } = useAuthStore();
+  const queryClient = useQueryClient();
   const [isModalVisible, setIsModalVisible] = useState(false);
   const [editingSlotId, setEditingSlotId] = useState<string | null>(null);
   
@@ -244,7 +245,27 @@ export default function ScheduleScreen() {
     return `${String(h).padStart(2, '0')}:${m} ${ampm}`;
   };
 
+  const isTimeInPastForSelectedDate = (tStr: string): boolean => {
+    if (!startDate) return false;
+    const todayStr = formatToDateString(new Date());
+    if (startDate !== todayStr) return false;
+
+    const timeDate = parseTimeStringToDate(tStr);
+    const now = new Date();
+    return (
+      timeDate.getHours() < now.getHours() ||
+      (timeDate.getHours() === now.getHours() && timeDate.getMinutes() <= now.getMinutes())
+    );
+  };
+
   const handleSelectStartTime = (timeStr: string) => {
+    if (isTimeInPastForSelectedDate(timeStr)) {
+      Alert.alert(
+        'Time Has Passed',
+        'This time has already passed today. Please select an upcoming start time.'
+      );
+      return;
+    }
     const newStart = parseTimeStringToDate(timeStr);
     setStartTime(newStart);
     const effectiveDuration = Math.min(selectedDuration, 120);
@@ -343,19 +364,47 @@ export default function ScheduleScreen() {
   };
 
   const onDayPress = (day: any) => {
+    let nextStart = '';
+    let nextEnd = '';
     if (!startDate || (startDate && endDate)) {
-      setStartDate(day.dateString);
-      setEndDate('');
+      nextStart = day.dateString;
+      nextEnd = '';
+      setStartDate(nextStart);
+      setEndDate(nextEnd);
     } else if (startDate && !endDate) {
       const start = parseDateString(startDate);
       const current = parseDateString(day.dateString);
       if (current < start) {
-        setStartDate(day.dateString);
-        setEndDate(startDate);
+        nextStart = day.dateString;
+        nextEnd = startDate;
       } else if (current > start) {
-        setEndDate(day.dateString);
+        nextStart = startDate;
+        nextEnd = day.dateString;
       } else {
-        setEndDate('');
+        nextStart = startDate;
+        nextEnd = '';
+      }
+      setStartDate(nextStart);
+      setEndDate(nextEnd);
+    }
+
+    // If today is selected as start date, ensure startTime is automatically moved to an upcoming time
+    const todayStr = formatToDateString(new Date());
+    if (nextStart === todayStr) {
+      const now = new Date();
+      if (
+        startTime.getHours() < now.getHours() ||
+        (startTime.getHours() === now.getHours() && startTime.getMinutes() <= now.getMinutes())
+      ) {
+        const nextUpcoming = TIME_SLOTS.find(tStr => {
+          const d = parseTimeStringToDate(tStr);
+          return d.getHours() > now.getHours() || (d.getHours() === now.getHours() && d.getMinutes() > now.getMinutes());
+        });
+        if (nextUpcoming) {
+          const newStart = parseTimeStringToDate(nextUpcoming);
+          setStartTime(newStart);
+          setEndTime(new Date(newStart.getTime() + selectedDuration * 60 * 1000));
+        }
       }
     }
   };
@@ -377,6 +426,8 @@ export default function ScheduleScreen() {
     }) => {
       if (payload.editingId) {
         await api.delete(`/coach-app/schedules/${payload.editingId}`).catch(() => {});
+        await api.delete(`/coach-app/sessions/${payload.editingId}`).catch(() => {});
+        await api.delete(`/coach-app/slots/${payload.editingId}`).catch(() => {});
       }
 
       let locationId = '';
@@ -422,8 +473,29 @@ export default function ScheduleScreen() {
           sessionPayload.price = parsedPrice;
           sessionPayload.pricePerPerson = parsedPrice;
         }
-        const res = await api.post('/coach-app/sessions', sessionPayload);
-        return res.data;
+        try {
+          const res = await api.post('/coach-app/sessions', sessionPayload);
+          return res.data;
+        } catch (err: any) {
+          // If sessions endpoint rejects or is not used, fallback to schedules
+          const schedPayload: any = {
+            locationId,
+            title: String(payload.title || `${sport} Coaching`).trim(),
+            startDate: payload.startDate,
+            endDate: payload.startDate,
+            daysOfWeek: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
+            startTime: formatTime24(payload.startTime),
+            endTime: formatTime24(payload.endTime),
+            capacity: cap,
+            sport
+          };
+          if (parsedPrice !== undefined) {
+            schedPayload.price = parsedPrice;
+            schedPayload.pricePerPerson = parsedPrice;
+          }
+          const schedResponse = await api.post('/coach-app/schedules', schedPayload);
+          return schedResponse.data;
+        }
       } else {
         const schedPayload: any = {
           locationId,
@@ -446,6 +518,12 @@ export default function ScheduleScreen() {
     },
     onSuccess: () => {
       refetchSchedules();
+      queryClient.invalidateQueries({ queryKey: ['coachSchedules'] });
+      queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
+      queryClient.invalidateQueries({ queryKey: ['coachSlots'] });
+      queryClient.invalidateQueries({ queryKey: ['slots'] });
+      queryClient.invalidateQueries({ queryKey: ['coachDashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['segmentedSessions'] });
       setIsModalVisible(false);
       setEditingSlotId(null);
       setNewTitle('');
@@ -457,6 +535,7 @@ export default function ScheduleScreen() {
       setCapacity('1');
       setFormErrors({});
       setSubmitError(null);
+      Alert.alert('Success', 'Availability slot saved successfully!');
     },
     onError: (error: any) => {
       let serverMessage = '';
@@ -477,20 +556,24 @@ export default function ScheduleScreen() {
       }
 
       const lowerMsg = String(serverMessage).toLowerCase();
-      const isConflict = error?.response?.status === 409 || 
-                         error?.response?.status === 400 || 
-                         lowerMsg.includes('conflict') || 
-                         lowerMsg.includes('already') ||
-                         lowerMsg.includes('overlap') ||
-                         lowerMsg.includes('has');
+      const status = error?.response?.status;
+      const isPastError = lowerMsg.includes('past') || lowerMsg.includes('earlier') || lowerMsg.includes('before') || lowerMsg.includes('expired');
+      const isConflict = status === 409 || 
+                         (status === 400 && (lowerMsg.includes('conflict') || lowerMsg.includes('already') || lowerMsg.includes('overlap') || lowerMsg.includes('duplicate')));
 
-      if (isConflict) {
+      if (isPastError) {
         setFormErrors(prev => ({
           ...prev,
-          dates: "The same dates and same time is already confirmed in another slot so do check that.",
+          times: "Start time cannot be in the past for today's date. Please select an upcoming time."
+        }));
+        setSubmitError(serverMessage);
+      } else if (isConflict) {
+        setFormErrors(prev => ({
+          ...prev,
+          dates: "A slot already exists at this date and time.",
           times: "Please choose a different date or time."
         }));
-        setSubmitError(null);
+        setSubmitError(serverMessage || "A slot already exists at this date and time.");
       } else {
         setSubmitError(serverMessage);
       }
@@ -507,16 +590,64 @@ export default function ScheduleScreen() {
 
   const deleteSlotMutation = useMutation({
     mutationFn: async (id: string) => {
-      const response = await api.delete(`/coach-app/schedules/${id}`);
-      return response.data;
+      let deleted = false;
+      let lastErr: any = null;
+
+      // 1. Try deleting via schedules endpoint
+      try {
+        const response = await api.delete(`/coach-app/schedules/${id}`);
+        if (response?.status === 200 || response?.status === 204 || response?.data?.success !== false) {
+          deleted = true;
+        }
+      } catch (err: any) {
+        lastErr = err;
+      }
+
+      // 2. Try deleting via sessions endpoint
+      try {
+        const res2 = await api.delete(`/coach-app/sessions/${id}`);
+        if (res2?.status === 200 || res2?.status === 204 || res2?.data?.success !== false) {
+          deleted = true;
+        }
+      } catch (err2: any) {
+        if (!deleted) lastErr = err2;
+      }
+
+      // 3. Try deleting via slots endpoint
+      try {
+        const res3 = await api.delete(`/coach-app/slots/${id}`);
+        if (res3?.status === 200 || res3?.status === 204 || res3?.data?.success !== false) {
+          deleted = true;
+        }
+      } catch (err3: any) {
+        if (!deleted) lastErr = err3;
+      }
+
+      if (!deleted && lastErr) {
+        throw lastErr;
+      }
+      return { success: true };
     },
     onSuccess: () => {
       refetchSchedules();
+      queryClient.invalidateQueries({ queryKey: ['coachSchedules'] });
+      queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
+      queryClient.invalidateQueries({ queryKey: ['coachSlots'] });
+      queryClient.invalidateQueries({ queryKey: ['slots'] });
+      queryClient.invalidateQueries({ queryKey: ['coachDashboard'] });
+      queryClient.invalidateQueries({ queryKey: ['segmentedSessions'] });
       setDeleteError(null);
       Alert.alert('Success', 'Slot deleted successfully');
     },
     onError: (error: any) => {
-      setDeleteError(error?.response?.data?.message || error?.message || 'Failed to delete slot (already booked slots cannot be deleted)');
+      const msg = error?.response?.data?.message || error?.message || '';
+      const lower = msg.toLowerCase();
+      let friendlyMsg = msg || 'Failed to delete slot';
+      if (lower.includes('booked') || lower.includes('booking') || lower.includes('participant') || lower.includes('attendee')) {
+        friendlyMsg = 'This slot cannot be deleted because it already has confirmed client bookings. To cancel, please manage the booking from Session Details.';
+      }
+      setDeleteError(friendlyMsg);
+      Alert.alert('Cannot Delete Slot', friendlyMsg);
     }
   });
 
@@ -630,6 +761,19 @@ export default function ScheduleScreen() {
       }
     }
 
+    const todayStr = formatToDateString(new Date());
+    if (startDate === todayStr) {
+      const now = new Date();
+      if (
+        sTime.getHours() < now.getHours() ||
+        (sTime.getHours() === now.getHours() && sTime.getMinutes() <= now.getMinutes())
+      ) {
+        errs.times = "Cannot create a slot for an old or past time today. Please choose an upcoming start time.";
+      }
+    } else if (startDate && startDate < todayStr) {
+      errs.dates = "Cannot create slots for past dates.";
+    }
+
     setFormErrors(errs);
     return Object.keys(errs).length === 0;
   };
@@ -740,8 +884,16 @@ export default function ScheduleScreen() {
       setLocationCity('');
     }
 
-    const defaultStart = parseTimeStringToDate('06:00 PM');
-    const defaultEnd = parseTimeStringToDate('07:00 PM');
+    const now = new Date();
+    let defaultStartSlot = TIME_SLOTS.find(tStr => {
+      const d = parseTimeStringToDate(tStr);
+      return d.getHours() > now.getHours() || (d.getHours() === now.getHours() && d.getMinutes() > now.getMinutes());
+    });
+    if (!defaultStartSlot) {
+      defaultStartSlot = '09:00 AM';
+    }
+    const defaultStart = parseTimeStringToDate(defaultStartSlot);
+    const defaultEnd = new Date(defaultStart.getTime() + 60 * 60 * 1000);
     setStartTime(defaultStart);
     setEndTime(defaultEnd);
     setSelectedDuration(60);
@@ -1118,17 +1270,22 @@ export default function ScheduleScreen() {
                     {TIME_SLOTS.map((tStr) => {
                       const timeDate = parseTimeStringToDate(tStr);
                       const isSelected = startTime.getHours() === timeDate.getHours() && startTime.getMinutes() === timeDate.getMinutes();
+                      const isPast = isTimeInPastForSelectedDate(tStr);
 
                       return (
                         <TouchableOpacity
                           key={tStr}
                           onPress={() => handleSelectStartTime(tStr)}
-                          activeOpacity={0.8}
+                          activeOpacity={isPast ? 1 : 0.8}
                           className={`px-3.5 py-2 rounded-full border-2 mr-2 justify-center items-center ${
-                            isSelected ? 'bg-primary border-primary' : 'bg-white border-gray-200'
+                            isPast
+                              ? 'bg-gray-100 border-gray-200 opacity-40'
+                              : isSelected 
+                                ? 'bg-primary border-primary' 
+                                : 'bg-white border-gray-200'
                           }`}
                         >
-                          <Typography color={isSelected ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-xs">
+                          <Typography color={isPast ? 'muted' : isSelected ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-xs">
                             {tStr}
                           </Typography>
                         </TouchableOpacity>
