@@ -62,6 +62,30 @@ export default function CoachActivityScreen() {
     }
   });
 
+  const { data: upcomingV2Sessions } = useQuery({
+    queryKey: ['coachUpcomingSessionsV2'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v2/sessions?scope=upcoming');
+        return res.data?.data || res.data || [];
+      } catch {
+        return [];
+      }
+    }
+  });
+
+  const { data: historyV2Sessions } = useQuery({
+    queryKey: ['coachHistorySessionsV2'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v2/sessions?scope=history');
+        return res.data?.data || res.data || [];
+      } catch {
+        return [];
+      }
+    }
+  });
+
   const { data: segmentedSessions } = useQuery({
     queryKey: ['segmentedSessions'],
     queryFn: async () => {
@@ -147,6 +171,8 @@ export default function CoachActivityScreen() {
   const rawSegmentedCurrent = Array.isArray(segmentedSessions?.data?.current) ? segmentedSessions.data.current : [];
   const rawSegmentedCompleted = Array.isArray(segmentedSessions?.data?.completed) ? segmentedSessions.data.completed : [];
   const rawMySessions = Array.isArray(sessionsResponse) ? sessionsResponse : (Array.isArray(sessionsResponse?.data) ? sessionsResponse.data : []);
+  const rawV2Upcoming = Array.isArray(upcomingV2Sessions) ? upcomingV2Sessions : (Array.isArray(upcomingV2Sessions?.data) ? upcomingV2Sessions.data : []);
+  const rawV2History = Array.isArray(historyV2Sessions) ? historyV2Sessions : (Array.isArray(historyV2Sessions?.data) ? historyV2Sessions.data : []);
 
   const sessionMap = new Map<string, any>();
 
@@ -185,6 +211,8 @@ export default function CoachActivityScreen() {
     });
   };
 
+  rawV2Upcoming.forEach((s: any) => registerSession(s, 'upcoming'));
+  rawV2History.forEach((s: any) => registerSession(s, 'completed'));
   rawSegmentedUpcoming.forEach((s: any) => registerSession(s, 'upcoming'));
   rawSegmentedCurrent.forEach((s: any) => registerSession(s, 'ongoing'));
   rawSegmentedCompleted.forEach((s: any) => registerSession(s, 'completed'));

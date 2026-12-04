@@ -7,6 +7,7 @@ import { useRouter, useNavigation } from 'expo-router';
 import { useAuthStore } from '@/store';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
+import { GoToVenuesCard } from '@/components/shared/GoToVenuesCard';
 import { 
   resolveSessionSport, 
   resolveSessionTitle, 
@@ -297,6 +298,8 @@ export default function ParentDashboard() {
             </Typography>
           </TouchableOpacity>
         </View>
+
+        <GoToVenuesCard onSeeAllPress={() => router.push('/(parent)/(parent-tabs)/venues')} />
 
         <View className="px-6 pb-12">
           {hasBookings ? (

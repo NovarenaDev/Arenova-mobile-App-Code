@@ -7,16 +7,23 @@ import { useAuthStore } from '@/store';
 
 export default function ParentTabLayout() {
   const router = useRouter();
-  const { user, token } = useAuthStore();
+  const { user, token, isLoading } = useAuthStore();
   const insets = useSafeAreaInsets();
   const bottomPadding = Platform.OS === 'android' ? Math.max(insets.bottom, 16) : Math.max(insets.bottom, 12);
   const barHeight = 58 + bottomPadding;
 
   useEffect(() => {
-    if (token && user && user.role === 'coach') {
-      router.replace('/(coach)/(coach-tabs)/coach-dashboard');
+    if (isLoading) return;
+    if (!token || !user) {
+      router.replace('/(auth)/login');
+      return;
     }
-  }, [user, token, router]);
+    if (user.role === 'coach') {
+      router.replace('/(coach)/(coach-tabs)/coach-dashboard');
+    } else if (user.role !== 'parent') {
+      router.replace('/(individual)/(individual-tabs)/individual-dashboard');
+    }
+  }, [user, token, isLoading, router]);
 
   return (
     <Tabs 
@@ -49,6 +56,13 @@ export default function ParentTabLayout() {
         options={{
           title: 'Home',
           tabBarIcon: ({ color }) => <Ionicons name="home-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+        }}
+      />
+      <Tabs.Screen
+        name="venues"
+        options={{
+          title: 'Venues',
+          tabBarIcon: ({ color }) => <Ionicons name="location-outline" size={24} color={typeof color === 'string' ? color : undefined} />
         }}
       />
       <Tabs.Screen

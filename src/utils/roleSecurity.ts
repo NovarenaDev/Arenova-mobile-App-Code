@@ -1,3 +1,17 @@
+export const INDIVIDUAL_ONLY_ROUTES = [
+  '/(individual)',
+  '/individual',
+  'individual-dashboard',
+];
+
+export const PARENT_ONLY_ROUTES = [
+  '/(parent)',
+  '/parent',
+  'parent-dashboard',
+  '/family',
+  'family',
+];
+
 export const PLAYER_PARENT_ONLY_ROUTES = [
   '/(individual)',
   '/(parent)',
@@ -74,12 +88,28 @@ export const isRoutePermittedForRole = (routeStr: string, role?: string): boolea
     return !isPlayerRoute;
   }
 
-  if (role === 'individual' || role === 'player' || role === 'parent') {
+  if (role === 'individual' || role === 'player') {
     const isCoachRoute = COACH_ONLY_ROUTES.some(c => {
       const normC = c.toLowerCase().replace(/^[/#]+/, '');
       return normalized === normC || normalized.startsWith(normC + '/') || clean.includes(c.toLowerCase());
     });
-    return !isCoachRoute;
+    const isParentRoute = PARENT_ONLY_ROUTES.some(p => {
+      const normP = p.toLowerCase().replace(/^[/#]+/, '');
+      return normalized === normP || normalized.startsWith(normP + '/') || clean.includes(p.toLowerCase());
+    });
+    return !isCoachRoute && !isParentRoute;
+  }
+
+  if (role === 'parent') {
+    const isCoachRoute = COACH_ONLY_ROUTES.some(c => {
+      const normC = c.toLowerCase().replace(/^[/#]+/, '');
+      return normalized === normC || normalized.startsWith(normC + '/') || clean.includes(c.toLowerCase());
+    });
+    const isIndividualRoute = INDIVIDUAL_ONLY_ROUTES.some(i => {
+      const normI = i.toLowerCase().replace(/^[/#]+/, '');
+      return normalized === normI || normalized.startsWith(normI + '/') || clean.includes(i.toLowerCase());
+    });
+    return !isCoachRoute && !isIndividualRoute;
   }
 
   return true;

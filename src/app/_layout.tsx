@@ -36,11 +36,12 @@ SplashScreen.preventAutoHideAsync().catch(() => {});
 
 import { ThemedModalRoot } from '@/components/ui/ThemedModal';
 import { setupModernAlerts } from '@/utils/alertBridge';
+import { syncFcmTokenWithBackend } from '@/services/notifications';
 
 setupModernAlerts();
 
 export default function RootLayout() {
-  const { hydrateAuth, isLoading } = useAuthStore();
+  const { hydrateAuth, isLoading, token } = useAuthStore();
 
   const [fontsLoaded, fontError] = useFonts({
     Outfit_400Regular,
@@ -57,6 +58,12 @@ export default function RootLayout() {
     }, 3000);
     return () => clearTimeout(timer);
   }, [hydrateAuth]);
+
+  useEffect(() => {
+    if (token) {
+      syncFcmTokenWithBackend().catch(() => {});
+    }
+  }, [token]);
 
   useEffect(() => {
     if ((fontsLoaded || fontError) && !isLoading) {

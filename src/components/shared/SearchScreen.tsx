@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, ScrollView, TouchableOpacity, ActivityIndicator, Alert } from 'react-native';
+import { View, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Image } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button, TextInput } from '@/components/ui';
@@ -7,6 +7,7 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore, showThemedModal } from '@/store';
+import * as Location from 'expo-location';
 
 interface CoachItem {
   _id: string;
@@ -14,15 +15,25 @@ interface CoachItem {
   name?: string;
   firstName?: string;
   lastName?: string;
+  avatar?: string;
   sports?: string[];
   sport?: string;
   rating?: number | string;
+  averageRating?: number | string;
   reviews?: number | string;
   reviewsCount?: number;
+  totalRatings?: number;
   experience?: number | string;
   exp?: string;
   skills?: string;
   specialties?: string[];
+  city?: string;
+  location?: any;
+  address?: any;
+  individualPrice?: number;
+  pricePerSession?: number;
+  fee?: number;
+  requestedIndividualPrice?: number;
 }
 
 export default function FindCoachScreen() {
@@ -31,6 +42,23 @@ export default function FindCoachScreen() {
   const { sport } = useLocalSearchParams<{ sport?: string }>();
   const [activeFilter, setActiveFilter] = useState(sport || 'All');
   const [searchQuery, setSearchQuery] = useState('');
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted') {
+          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          if (mounted && pos?.coords) {
+            setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+          }
+        }
+      } catch (_) {}
+    })();
+    return () => { mounted = false; };
+  }, []);
 
   useEffect(() => {
     if (user?.role === 'coach') {
@@ -54,8 +82,30 @@ export default function FindCoachScreen() {
   const filters = ['All', 'Badminton', 'Tennis', 'Football', 'Swimming', 'Yoga', 'Fitness'];
 
   const { data: coachesResponse, isLoading, refetch, isRefetching } = useQuery({
-    queryKey: ['coaches', activeFilter],
+    queryKey: ['coaches', activeFilter, searchQuery, coords?.lat, coords?.lng],
     queryFn: async () => {
+      if (coords) {
+        try {
+          const v2Params: any = {
+            lat: coords.lat,
+            lng: coords.lng,
+            offset: 0,
+            limit: 50,
+          };
+          if (activeFilter !== 'All') {
+            v2Params.sport = activeFilter;
+          }
+          if (searchQuery.trim().length > 0) {
+            v2Params.search = searchQuery.trim().slice(0, 100);
+          }
+          const v2Res = await api.get('/v2/coaches', { params: v2Params });
+          const v2List = v2Res.data?.data?.coaches;
+          if (Array.isArray(v2List) && v2List.length > 0) {
+            return { data: v2List };
+          }
+        } catch (_) {}
+      }
+
       const params: any = {};
       if (activeFilter !== 'All') {
         params.sport = activeFilter;
@@ -65,7 +115,9 @@ export default function FindCoachScreen() {
     }
   });
 
-  const coaches: CoachItem[] = coachesResponse?.data || [];
+  const coaches: CoachItem[] = Array.isArray(coachesResponse?.data)
+    ? coachesResponse.data
+    : (Array.isArray(coachesResponse?.data?.coaches) ? coachesResponse.data.coaches : []);
 
   const filteredCoaches = coaches.filter(coach => {
     const coachName = coach.name || `${coach.firstName || ''} ${coach.lastName || ''}`.trim() || 'Coach';
@@ -143,40 +195,65 @@ export default function FindCoachScreen() {
         </View>
       ) : (
         <ScrollView showsVerticalScrollIndicator={false} className="flex-1 px-4 pt-4 pb-8">
-          {filteredCoaches.map((coach) => {
+          {filteredCoaches.map((coach: any) => {
+            const prof = coach.profile || {};
+            const stats = coach.stats || {};
             const coachId = coach._id || coach.id || '';
             const coachName = coach.name || `${coach.firstName || ''} ${coach.lastName || ''}`.trim() || 'Coach';
-            const coachInitials = coachName.split(' ').map(n => n[0]).join('');
-            const coachSport = coach.sport || coach.sports?.[0] || 'Sports';
-            const specialtiesStr = coach.specialties ? coach.specialties.join(', ') : '';
-            const skillsStr = coach.skills || specialtiesStr || 'Specialized Coaching';
-            const rating = coach.rating || '4.8';
-            const reviews = coach.reviewsCount || coach.reviews || '120';
-            const experience = coach.experience || coach.exp || '3+';
+            const coachInitials = coachName.split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase();
+            const coachSport = coach.sport || coach.sports?.[0] || prof.sport || prof.sports?.[0] || 'Sports';
+            const specialtiesList = coach.specialties || prof.specialties;
+            const specialtiesStr = Array.isArray(specialtiesList) ? specialtiesList.join(', ') : '';
+            const skillsStr = coach.skills || prof.skills || specialtiesStr || '';
+            const numericRating = Number(coach.rating ?? coach.averageRating ?? prof.rating ?? prof.averageRating ?? stats.rating ?? 0);
+            const ratingDisplay = numericRating > 0 ? numericRating.toFixed(1) : 'New';
+            const reviewsCount = Number(coach.reviewsCount ?? coach.totalRatings ?? prof.reviewsCount ?? prof.totalRatings ?? coach.reviews ?? 0);
+            const expNum = Number(coach.experience ?? prof.experience ?? stats.experience ?? 0);
+            const experienceDisplay = coach.exp || prof.exp || (expNum > 0 ? `${expNum} Yrs Exp` : 'Coach');
+            const rawAddr = coach.address || prof.address || coach.location || prof.location;
+            const parsedCity = typeof rawAddr === 'string'
+              ? (() => { try { return JSON.parse(rawAddr)?.city || rawAddr; } catch { return rawAddr; } })()
+              : (rawAddr?.city || rawAddr?.name || '');
+            const city = coach.city || prof.city || parsedCity || '';
+            const price = Number(
+              coach.individualPrice ?? coach.pricePerSession ?? coach.fee ?? coach.requestedIndividualPrice ??
+              prof.individualPrice ?? prof.pricePerSession ?? prof.fee ?? prof.requestedIndividualPrice ?? 0
+            );
 
             return (
               <TouchableOpacity 
                 key={coachId}
                 onPress={() => router.push({
                   pathname: '/coach-profile',
-                  params: { id: coachId }
+                  params: {
+                    id: coachId,
+                    sport: activeFilter !== 'All' ? activeFilter : undefined,
+                    lat: coords ? String(coords.lat) : undefined,
+                    lng: coords ? String(coords.lng) : undefined,
+                  }
                 })}
                 activeOpacity={0.8}
                 className="bg-white rounded-2xl p-4 mb-4 shadow-sm border border-gray-100 flex-row"
               >
-                <View className="w-20 h-20 rounded-xl bg-[#F5E6D3] mr-4 items-center justify-center shadow-sm">
-                  <Typography variant="h3" color="primary" weight="bold" className="font-outfit-bold">
-                    {coachInitials}
-                  </Typography>
+                <View className="w-20 h-20 rounded-xl bg-[#F5E6D3] mr-4 items-center justify-center shadow-sm overflow-hidden">
+                  {coach.avatar ? (
+                    <Image source={{ uri: coach.avatar }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
+                  ) : (
+                    <Typography variant="h3" color="primary" weight="bold" className="font-outfit-bold">
+                      {coachInitials}
+                    </Typography>
+                  )}
                 </View>
                 <View className="flex-1">
                   <View className="flex-row justify-between items-start mb-1">
-                    <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold">
+                    <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold flex-1 mr-2" numberOfLines={1}>
                       {coachName}
                     </Typography>
                     <View className="flex-row items-center">
                       <Ionicons name="star" size={14} color="#FFD700" className="mr-1" />
-                      <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold">{rating}</Typography>
+                      <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold">
+                        {ratingDisplay}{reviewsCount > 0 ? ` (${reviewsCount})` : ''}
+                      </Typography>
                     </View>
                   </View>
                   
@@ -184,17 +261,36 @@ export default function FindCoachScreen() {
                     {coachSport}
                   </Typography>
 
-                  <Typography variant="caption" color="muted" className="mb-3 leading-4 font-outfit" numberOfLines={2}>
-                    Skills: {skillsStr}
-                  </Typography>
-                  
-                  <View className="flex-row justify-between items-center">
-                    <Typography variant="caption" color="muted" className="font-outfit">
-                      {experience} Years Experience
+                  {skillsStr ? (
+                    <Typography variant="caption" color="muted" className="mb-2 leading-4 font-outfit" numberOfLines={1}>
+                      {skillsStr}
                     </Typography>
-                    <View className="bg-orange-100 px-2 py-0.5 rounded-md">
-                      <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-[10px]">Available</Typography>
+                  ) : null}
+
+                  {city ? (
+                    <View className="flex-row items-center mb-2">
+                      <Ionicons name="location-outline" size={12} color="#64748B" />
+                      <Typography variant="caption" color="muted" className="font-outfit ml-1 text-[11px]" numberOfLines={1}>
+                        {city}
+                      </Typography>
                     </View>
+                  ) : null}
+                  
+                  <View className="flex-row justify-between items-center mt-auto">
+                    <Typography variant="caption" color="muted" className="font-outfit">
+                      {experienceDisplay}
+                    </Typography>
+                    {price > 0 ? (
+                      <View className="bg-orange-100 px-2.5 py-0.5 rounded-md">
+                        <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-[11px]">
+                          ₹{price} / session
+                        </Typography>
+                      </View>
+                    ) : (
+                      <View className="bg-orange-100 px-2 py-0.5 rounded-md">
+                        <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-[10px]">View Slots</Typography>
+                      </View>
+                    )}
                   </View>
                 </View>
               </TouchableOpacity>

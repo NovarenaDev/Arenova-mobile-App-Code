@@ -1,25 +1,30 @@
 import React, { useEffect } from 'react';
 import { Tabs, useRouter } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { Platform } from 'react-native';
+import { Platform, View, Text } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuthStore } from '@/store';
 
 export default function CoachTabLayout() {
   const router = useRouter();
-  const { user, token } = useAuthStore();
+  const { user, token, isLoading } = useAuthStore();
   const insets = useSafeAreaInsets();
   const bottomPadding = Platform.OS === 'android' ? Math.max(insets.bottom, 16) : Math.max(insets.bottom, 12);
-  const barHeight = 58 + bottomPadding;
+  const barHeight = 64 + bottomPadding;
 
   useEffect(() => {
-    if (token && user && user.role !== 'coach') {
+    if (isLoading) return;
+    if (!token || !user) {
+      router.replace('/(auth)/login');
+      return;
+    }
+    if (user.role !== 'coach') {
       const target = user.role === 'parent' 
         ? '/(parent)/(parent-tabs)/parent-dashboard' 
         : '/(individual)/(individual-tabs)/individual-dashboard';
       router.replace(target as any);
     }
-  }, [user, token, router]);
+  }, [user, token, isLoading, router]);
 
   return (
     <Tabs 
@@ -27,13 +32,19 @@ export default function CoachTabLayout() {
         headerShown: false, 
         tabBarActiveTintColor: '#FF5100',
         tabBarInactiveTintColor: '#9CA3AF',
+        tabBarActiveBackgroundColor: '#FFF0E6',
+        tabBarItemStyle: {
+          borderRadius: 12,
+          marginHorizontal: 6,
+          marginVertical: 2,
+        },
         tabBarStyle: {
           backgroundColor: '#FFFFFF',
           borderTopColor: '#F3F4F6',
           borderTopWidth: 1,
-          height: barHeight,
+          height: 58 + bottomPadding,
           paddingBottom: bottomPadding,
-          paddingTop: 8,
+          paddingTop: 6,
           elevation: 8,
           shadowColor: '#0F2C59',
           shadowOffset: { width: 0, height: -4 },
@@ -51,28 +62,28 @@ export default function CoachTabLayout() {
         name="coach-dashboard" 
         options={{ 
           title: 'Home',
-          tabBarIcon: ({ color }) => <Ionicons name="home-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? "home" : "home-outline"} size={22} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
       <Tabs.Screen 
         name="schedule" 
         options={{ 
           title: 'Availability',
-          tabBarIcon: ({ color }) => <Ionicons name="time-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? "time" : "time-outline"} size={22} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
       <Tabs.Screen 
         name="activity" 
         options={{ 
           title: 'Activity',
-          tabBarIcon: ({ color }) => <Ionicons name="list-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ color }) => <Ionicons name="list-outline" size={22} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
       <Tabs.Screen 
-        name="profile"
+        name="profile" 
         options={{ 
           title: 'Profile',
-          tabBarIcon: ({ color }) => <Ionicons name="person-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? "person" : "person-outline"} size={22} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
     </Tabs>

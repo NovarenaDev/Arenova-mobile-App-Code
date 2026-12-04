@@ -7,6 +7,7 @@ import { useRouter, useNavigation } from 'expo-router';
 import { useAuthStore } from '@/store';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
+import { GoToVenuesCard } from '@/components/shared/GoToVenuesCard';
 import { 
   resolveSessionSport, 
   resolveSessionTitle, 
@@ -247,6 +248,8 @@ export default function IndividualDashboard() {
             </Typography>
           </TouchableOpacity>
         </View>
+
+        <GoToVenuesCard onSeeAllPress={() => router.push('/(individual)/(individual-tabs)/venues')} />
 
         <View className="px-6 pb-12">
           {hasBookings ? (

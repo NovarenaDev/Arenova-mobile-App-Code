@@ -8,6 +8,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store';
 import { WebView } from 'react-native-webview';
+import * as Location from 'expo-location';
+import { getMapHtml } from '@/utils/mapHtml';
+import { extractBaseLocation, formatCoords } from '@/utils/baseLocationHelpers';
 
 interface LocationItem {
   _id: string;
@@ -21,179 +24,18 @@ interface LocationItem {
   status?: string;
 }
 
-const getMapHtml = (lat: number, lng: number) => {
-  const safeLat = isNaN(lat) || lat === 0 ? 17.3850 : lat;
-  const safeLng = isNaN(lng) || lng === 0 ? 78.4867 : lng;
-  
-  return `
-<!DOCTYPE html>
-<html>
-<head>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
-  <style>
-    html, body { padding: 0; margin: 0; height: 100%; width: 100%; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-    #map { position: absolute; top: 0; bottom: 0; left: 0; right: 0; z-index: 1; }
-    #search-box {
-      position: absolute;
-      top: 10px;
-      left: 10px;
-      right: 10px;
-      z-index: 1000;
-      background: white;
-      padding: 6px;
-      border-radius: 20px;
-      box-shadow: 0 4px 10px rgba(0,0,0,0.15);
-      display: flex;
-      align-items: center;
-      border: 1px solid #E5E7EB;
-    }
-    #search-input {
-      flex: 1;
-      border: none;
-      padding: 8px 12px;
-      font-size: 14px;
-      outline: none;
-      background: transparent;
-    }
-    #search-button {
-      background: #FF5100;
-      color: white;
-      border: none;
-      padding: 8px 16px;
-      border-radius: 16px;
-      cursor: pointer;
-      font-weight: 600;
-      font-size: 13px;
-    }
-  </style>
-</head>
-<body>
-  <div id="search-box">
-    <input type="text" id="search-input" placeholder="Search stadium, court, or field..." />
-    <button id="search-button">Search</button>
-  </div>
-  <div id="map"></div>
-  
-  <script>
-    window.onload = function() {
-      if (typeof L === 'undefined') {
-        return;
-      }
-      
-      var initLat = ${safeLat};
-      var initLng = ${safeLng};
-      
-      var map = L.map('map', { zoomControl: false }).setView([initLat, initLng], 16);
-      
-      L.tileLayer('https://mt1.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
-        maxZoom: 20,
-        attribution: '© Google'
-      }).addTo(map);
-
-      L.control.zoom({ position: 'bottomright' }).addTo(map);
-
-      var marker = L.marker([initLat, initLng], { draggable: true }).addTo(map);
-
-      reverseGeocode(initLat, initLng);
-
-      document.getElementById('search-button').addEventListener('click', performSearch);
-      document.getElementById('search-input').addEventListener('keypress', function(e) {
-        if (e.key === 'Enter') performSearch();
-      });
-
-      function performSearch() {
-        var query = document.getElementById('search-input').value;
-        if (!query) return;
-        
-        fetch('https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&email=arenova-app@example.com&q=' + encodeURIComponent(query))
-          .then(response => response.json())
-          .then(data => {
-            if (data && data.length > 0) {
-              var searchLat = parseFloat(data[0].lat);
-              var searchLon = parseFloat(data[0].lon);
-              
-              map.setView([searchLat, searchLon], 17);
-              marker.setLatLng([searchLat, searchLon]);
-              
-              processNominatimResult(data[0]);
-            }
-          })
-          .catch(err => {
-            console.error('Search error:', err);
-          });
-      }
-
-      marker.on('dragend', function(e) {
-        var pos = marker.getLatLng();
-        reverseGeocode(pos.lat, pos.lng);
-      });
-
-      map.on('click', function(e) {
-        marker.setLatLng(e.latlng);
-        reverseGeocode(e.latlng.lat, e.latlng.lng);
-      });
-
-      function reverseGeocode(lat, lng) {
-        sendToApp(lat, lng, 'Selected Venue', 'City', 'Fetching address details...');
-        
-        fetch('https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&email=arenova-app@example.com&lat=' + lat + '&lon=' + lng)
-          .then(response => response.json())
-          .then(data => {
-            processNominatimResult(data);
-          })
-          .catch(err => {
-            sendToApp(lat, lng, 'Selected Venue', 'City', lat.toFixed(4) + ', ' + lng.toFixed(4));
-          });
-      }
-
-      function processNominatimResult(result) {
-        var rLat = parseFloat(result.lat);
-        var rLng = parseFloat(result.lon);
-        var displayName = result.display_name || '';
-        var addressData = result.address || {};
-        
-        var city = addressData.city || addressData.town || addressData.village || addressData.suburb || addressData.county || '';
-        var name = addressData.amenity || addressData.stadium || addressData.sports_centre || addressData.leisure || addressData.building || addressData.tourism || addressData.industrial || '';
-        
-        var road = addressData.road || '';
-        
-        if (!name) {
-          name = road ? road : 'Coaching Spot';
-        }
-        
-        sendToApp(rLat, rLng, name, city, displayName);
-      }
-
-      function sendToApp(lat, lng, name, city, address) {
-        var msg = {
-          latitude: lat,
-          longitude: lng,
-          name: name,
-          city: city,
-          address: address
-        };
-        window.ReactNativeWebView.postMessage(JSON.stringify(msg));
-      }
-    };
-  </script>
-</body>
-</html>
-  `;
-};
-
 export default function LocationsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const { selectedLocationId, setSelectedLocationId } = useAuthStore();
+  const { selectedLocationId, setSelectedLocationId, user } = useAuthStore();
 
   const [screenMode, setScreenMode] = useState<'list' | 'add' | 'edit'>('list');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [mapModalVisible, setMapModalVisible] = useState(false);
   const [tempMapData, setTempMapData] = useState<any>(null);
   const [mapInitCoords, setMapInitCoords] = useState<{lat: number, lng: number} | null>(null);
+  const [isChangingBaseLocation, setIsChangingBaseLocation] = useState(false);
 
   const [name, setName] = useState('');
   const [address, setAddress] = useState('');
@@ -205,6 +47,70 @@ export default function LocationsScreen() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+
+  const { data: profileData } = useQuery({
+    queryKey: ['coachProfile'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coaches/my/profile');
+        return res.data?.data || res.data;
+      } catch (e) {
+        return null;
+      }
+    }
+  });
+
+  const fallbackCity = profileData?.city || profileData?.address?.city || profileData?.location || user?.location || 'Hyderabad, Telangana';
+
+  const { data: baseLocationData, refetch: refetchBase } = useQuery({
+    queryKey: ['coachBaseLocation'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v2/base');
+        return res.data?.data || res.data;
+      } catch (e) {
+        return null;
+      }
+    }
+  });
+
+  const { data: baseChangesData, refetch: refetchBaseChanges } = useQuery({
+    queryKey: ['coachBaseChanges'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v2/base-changes');
+        return res.data?.data || res.data || [];
+      } catch (e) {
+        return [];
+      }
+    }
+  });
+
+  const requestBaseChangeMutation = useMutation({
+    mutationFn: async ({ lat, lng, address, city }: { lat: number; lng: number; address?: string; city?: string }) => {
+      const payload: any = { lat, lng };
+      if (address) payload.address = address;
+      if (city) payload.city = city;
+      try {
+        const res = await api.post('/coach-app/v2/base-changes', payload);
+        return res.data;
+      } catch (err: any) {
+        if (err?.response?.status === 400 || err?.response?.status === 422) {
+          const fallbackRes = await api.post('/coach-app/v2/base-changes', { lat, lng });
+          return fallbackRes.data;
+        }
+        throw err;
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['coachBaseLocation'] });
+      queryClient.invalidateQueries({ queryKey: ['coachBaseChanges'] });
+      Alert.alert('Request Submitted', 'Your base location change request has been submitted to admin for review. Your current approved base remains active during review.');
+    },
+    onError: (err: any) => {
+      Alert.alert('Error', err?.response?.data?.message || err?.message || 'Failed to submit base change request');
+    }
+  });
 
   const { data: locationsResponse, isLoading, refetch, isRefetching } = useQuery({
     queryKey: ['coachLocations'],
@@ -361,9 +267,29 @@ export default function LocationsScreen() {
     Alert.alert('Live Location Updated', 'Your active coaching location has been set!');
   };
 
-  const openMapPicker = () => {
-    const initialLat = parseFloat(latitude) || 17.3850;
-    const initialLng = parseFloat(longitude) || 78.4867;
+  const openMapPicker = async (customLat?: number, customLng?: number) => {
+    let initialLat = customLat ?? (parseFloat(latitude) || 0);
+    let initialLng = customLng ?? (parseFloat(longitude) || 0);
+
+    if (!initialLat || !initialLng || initialLat === 0) {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted') {
+          const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          if (loc?.coords?.latitude && loc?.coords?.longitude) {
+            initialLat = loc.coords.latitude;
+            initialLng = loc.coords.longitude;
+          }
+        }
+      } catch (err) {
+        console.log('Could not get GPS location for map:', err);
+      }
+    }
+
+    if (!initialLat || initialLat === 0) {
+      initialLat = 17.3850;
+      initialLng = 78.4867;
+    }
 
     setMapInitCoords({
       lat: initialLat,
@@ -385,11 +311,25 @@ export default function LocationsScreen() {
 
   const confirmMapSelection = () => {
     if (tempMapData) {
-      setName(tempMapData.name || '');
-      setCity(tempMapData.city || '');
-      setAddress(tempMapData.address || '');
-      setLatitude(tempMapData.latitude?.toString() || '0');
-      setLongitude(tempMapData.longitude?.toString() || '0');
+      if (isChangingBaseLocation) {
+        const lat = parseFloat(tempMapData.latitude);
+        const lng = parseFloat(tempMapData.longitude);
+        if (!isNaN(lat) && !isNaN(lng)) {
+          requestBaseChangeMutation.mutate({ 
+            lat, 
+            lng,
+            address: tempMapData.address || tempMapData.name || '',
+            city: tempMapData.city || ''
+          });
+        }
+        setIsChangingBaseLocation(false);
+      } else {
+        setName(tempMapData.name || '');
+        setCity(tempMapData.city || '');
+        setAddress(tempMapData.address || '');
+        setLatitude(tempMapData.latitude?.toString() || '0');
+        setLongitude(tempMapData.longitude?.toString() || '0');
+      }
       setMapModalVisible(false);
       setTempMapData(null);
     }
@@ -428,6 +368,82 @@ export default function LocationsScreen() {
               </TouchableOpacity>
             </View>
           )}
+
+          {/* Registered Base Location (Section 4) */}
+          {(() => {
+            const approvedBase = extractBaseLocation(baseLocationData, fallbackCity);
+            const approvedCoords = formatCoords(approvedBase.lat, approvedBase.lng);
+            const changesList = Array.isArray(baseChangesData) ? baseChangesData : (baseChangesData?.data || []);
+            const pendingChange = changesList.find((c: any) => (c?.status || c?.decision || '').toString().toUpperCase() === 'PENDING');
+
+            return (
+              <View className="bg-white rounded-2xl p-4 mb-5 border border-gray-100 shadow-sm">
+                <View className="flex-row items-center justify-between mb-2">
+                  <View className="flex-row items-center flex-1 mr-2">
+                    <View className="w-8 h-8 rounded-full bg-blue-50 items-center justify-center mr-2.5">
+                      <Ionicons name="navigate" size={16} color="#3B82F6" />
+                    </View>
+                    <Typography variant="subtitle2" weight="bold" className="font-outfit-bold text-[#0F2C59]">
+                      Registered Base Location
+                    </Typography>
+                  </View>
+                  <View className="px-2.5 py-0.5 rounded-full bg-green-50 border border-green-200">
+                    <Typography variant="caption" weight="bold" className="text-emerald-700 text-[10px]">
+                      {baseLocationData?.status || 'APPROVED'}
+                    </Typography>
+                  </View>
+                </View>
+
+                <View className="mb-3">
+                  <Typography variant="body2" weight="bold" className="font-outfit-bold text-[#0F2C59] text-sm">
+                    {approvedBase.displayName}
+                  </Typography>
+                  {approvedCoords ? (
+                    <Typography variant="caption" color="muted" className="font-outfit text-gray-500 mt-0.5">
+                      Coordinates: {approvedCoords}
+                    </Typography>
+                  ) : null}
+                </View>
+
+                {pendingChange ? (() => {
+                  const pendingBase = extractBaseLocation(pendingChange, fallbackCity);
+                  const pendingCoords = formatCoords(pendingBase.lat, pendingBase.lng);
+                  return (
+                    <View className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-3">
+                      <Typography variant="caption" weight="bold" className="text-amber-800 font-outfit-bold">
+                        Base Change Request Pending Review
+                      </Typography>
+                      <Typography variant="caption" className="text-amber-900 font-outfit-medium mt-1">
+                        {pendingBase.displayName}
+                      </Typography>
+                      {pendingCoords ? (
+                        <Typography variant="caption" className="text-amber-700 font-outfit text-[11px] mt-0.5">
+                          Coordinates: {pendingCoords}
+                        </Typography>
+                      ) : null}
+                      <Typography variant="caption" className="text-amber-600 font-outfit text-[11px] mt-1">
+                        Your current approved base remains active during admin review.
+                      </Typography>
+                    </View>
+                  );
+                })() : null}
+
+                <TouchableOpacity
+                  onPress={() => {
+                    setIsChangingBaseLocation(true);
+                    openMapPicker(approvedBase.lat || 17.43, approvedBase.lng || 78.45);
+                  }}
+                  activeOpacity={0.8}
+                  className="py-2.5 px-4 bg-[#0F2C59] rounded-xl flex-row items-center justify-center"
+                >
+                  <Ionicons name="location-outline" size={16} color="#FFFFFF" className="mr-1.5" />
+                  <Typography variant="caption" weight="bold" className="text-white font-outfit-bold">
+                    Request Base Location Change
+                  </Typography>
+                </TouchableOpacity>
+              </View>
+            );
+          })()}
 
           <View className="bg-orange-50 border border-orange-100 rounded-2xl p-4 mb-5 flex-row">
             <Ionicons name="information-circle" size={20} color="#FF5100" className="mr-3 mt-0.5" />
@@ -482,7 +498,7 @@ export default function LocationsScreen() {
                         {loc.address}
                       </Typography>
                       <Typography variant="caption" color="muted" className="font-outfit">
-                        {loc.city} {loc.latitude && loc.longitude ? `(${loc.latitude.toFixed(4)}, ${loc.longitude.toFixed(4)})` : ''}
+                        {loc.city}{formatCoords(loc.latitude, loc.longitude) ? ` (${formatCoords(loc.latitude, loc.longitude)})` : ''}
                       </Typography>
                     </View>
                   </View>
@@ -579,7 +595,7 @@ export default function LocationsScreen() {
               variant="outline" 
               size="md"
               leftIcon={<Ionicons name="map-outline" size={18} color="#FF5100" />}
-              onPress={openMapPicker}
+              onPress={() => openMapPicker()}
             />
           </View>
 
@@ -658,11 +674,20 @@ export default function LocationsScreen() {
       <Modal
         animationType="slide"
         visible={mapModalVisible}
-        onRequestClose={() => setMapModalVisible(false)}
+        onRequestClose={() => {
+          setMapModalVisible(false);
+          setIsChangingBaseLocation(false);
+        }}
       >
-        <SafeAreaView className="flex-1 bg-white">
+        <SafeAreaView style={{ flex: 1, backgroundColor: '#FFFFFF' }} edges={['top', 'bottom']}>
           <View className="px-4 py-4 flex-row items-center justify-between border-b border-gray-100 shadow-sm z-10 bg-white">
-            <TouchableOpacity onPress={() => setMapModalVisible(false)} className="p-2 -ml-2 mr-4">
+            <TouchableOpacity 
+              onPress={() => {
+                setMapModalVisible(false);
+                setIsChangingBaseLocation(false);
+              }} 
+              className="p-2 -ml-2 mr-4"
+            >
               <Ionicons name="arrow-back" size={24} color="#0F2C59" />
             </TouchableOpacity>
             <Typography variant="subtitle1" color="secondary" weight="bold" className="flex-1 font-outfit-bold">
@@ -670,16 +695,35 @@ export default function LocationsScreen() {
             </Typography>
           </View>
 
-          <View className="flex-1 relative">
+          <View style={{ flex: 1, position: 'relative' }}>
             {mapInitCoords && (
               <WebView
-                source={{ html: getMapHtml(mapInitCoords.lat, mapInitCoords.lng) }}
-                style={{ flex: 1 }}
+                key={`map_${mapInitCoords.lat}_${mapInitCoords.lng}`}
+                source={{ 
+                  html: getMapHtml(mapInitCoords.lat, mapInitCoords.lng),
+                  baseUrl: 'https://arenova.app'
+                }}
+                style={{ flex: 1, backgroundColor: '#F3F4F6' }}
+                containerStyle={{ flex: 1 }}
                 onMessage={handleMapMessage}
                 geolocationEnabled={true}
                 javaScriptEnabled={true}
                 domStorageEnabled={true}
                 originWhitelist={['*']}
+                mixedContentMode="always"
+                allowFileAccess={true}
+                allowUniversalAccessFromFileURLs={true}
+                startInLoadingState={true}
+                renderLoading={() => (
+                  <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F3F4F6' }}>
+                    <ActivityIndicator size="large" color="#FF5100" />
+                    <Typography variant="caption" className="font-outfit text-gray-500 mt-2">
+                      Loading Map...
+                    </Typography>
+                  </View>
+                )}
+                onError={(e) => console.warn('Map WebView error:', e.nativeEvent)}
+                onHttpError={(e) => console.warn('Map WebView HTTP error:', e.nativeEvent)}
               />
             )}
 

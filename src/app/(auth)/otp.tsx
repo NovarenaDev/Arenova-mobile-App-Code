@@ -1,8 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { View, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView, Alert } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router, useLocalSearchParams } from 'expo-router';
-import { Typography, Button, TextInput } from '@/components/ui';
+import { router, useLocalSearchParams, useNavigation } from 'expo-router';
+import { Typography, Button, TextInput, OtpInput } from '@/components/ui';
 import { useAuthStore } from '@/store';
 import { Ionicons } from '@expo/vector-icons';
 import { useMutation } from '@tanstack/react-query';
@@ -33,6 +33,7 @@ export default function OTPScreen() {
 
   const setUser = useAuthStore(state => state.setUser);
   const setToken = useAuthStore(state => state.setToken);
+  const setTokens = useAuthStore(state => state.setTokens);
 
   const [otp, setOtp] = useState('');
   const [isFirebaseLoading, setIsFirebaseLoading] = useState(false);
@@ -47,6 +48,17 @@ export default function OTPScreen() {
     }, 1000);
     return () => clearInterval(timer);
   }, [resendCooldown]);
+
+  const navigation = useNavigation();
+
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('focus', () => {
+      setOtp('');
+      setScreenError(null);
+      setScreenSuccess(null);
+    });
+    return unsubscribe;
+  }, [navigation, phone, email, action]);
 
   const verifyMutation = useMutation<any, any, string | void>({
     mutationFn: async (firebaseIdToken?: string | void) => {
@@ -82,8 +94,9 @@ export default function OTPScreen() {
     },
     onSuccess: async (data) => {
       const realToken = data.token || data.jwt || data.access_token || (data.data && data.data.token);
+      const realRefreshToken = data.refreshToken || data.refresh_token || (data.data && (data.data.refreshToken || data.data.refresh_token));
       if (realToken) {
-        setToken(realToken);
+        setTokens(realToken, realRefreshToken);
       }
       
       const userObj = data.user || data.data?.user;
@@ -155,7 +168,7 @@ export default function OTPScreen() {
     setScreenSuccess(null);
     try {
       if (action === 'verify-email' || (!phone && !!email)) {
-        const endpoint = role === 'coach' ? '/auth/coach/resend-email-otp' : '/auth/send-email-otp';
+        const endpoint = role === 'coach' ? '/auth/coach/resend-email-otp' : '/auth/resend-email-otp';
         await api.post(endpoint, {
           email: (email || '').trim().toLowerCase()
         });
@@ -179,8 +192,9 @@ export default function OTPScreen() {
     }
   };
 
-  const handleVerifyOTP = async () => {
-    if (otp.length < 6) return;
+  const handleVerifyOTP = async (overrideOtp?: string) => {
+    const code = (overrideOtp || otp).trim();
+    if (code.length < 6) return;
     
     if (!verificationId) {
       verifyMutation.mutate();
@@ -189,7 +203,7 @@ export default function OTPScreen() {
 
     try {
       setIsFirebaseLoading(true);
-      const credential = PhoneAuthProvider.credential(verificationId, otp);
+      const credential = PhoneAuthProvider.credential(verificationId, code);
       const result = await signInWithCredential(auth, credential);
       const idToken = await result.user.getIdToken();
       setIsFirebaseLoading(false);
@@ -269,19 +283,21 @@ export default function OTPScreen() {
           )}
 
           <View className="flex-1">
-            <TextInput
-              placeholder="Enter 6-digit OTP"
-              keyboardType="number-pad"
-              maxLength={6}
+            <OtpInput
               value={otp}
-              onChangeText={setOtp}
-              className="text-center text-2xl tracking-widest font-bold h-16 bg-gray-50 rounded-xl"
+              onChange={setOtp}
+              onComplete={(code) => {
+                handleVerifyOTP(code);
+              }}
+              autoFocus
+              disabled={verifyMutation.isPending || isFirebaseLoading}
+              error={screenError ? true : false}
             />
             
             <View className="mt-8">
               <Button 
                 title="Verify & Proceed" 
-                onPress={handleVerifyOTP} 
+                onPress={() => handleVerifyOTP()} 
                 isLoading={verifyMutation.isPending || isFirebaseLoading}
                 disabled={otp.length < 6 || verifyMutation.isPending || isFirebaseLoading}
               />

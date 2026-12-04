@@ -3,7 +3,7 @@ import { View, ScrollView, TouchableOpacity, KeyboardAvoidingView, Platform, Ale
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { Typography, Button, TextInput } from '@/components/ui';
+import { Typography, Button, TextInput, OtpInput } from '@/components/ui';
 import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '@/store';
 import { api } from '@/services/api';
@@ -49,9 +49,10 @@ export default function RegisterScreen() {
   const { role, phone: paramPhone } = useLocalSearchParams<{ role: string; phone?: string }>();
   
   const setToken = useAuthStore(state => state.setToken);
+  const setTokens = useAuthStore(state => state.setTokens);
   const setUser = useAuthStore(state => state.setUser);
   
-  const [coachMethod, setCoachMethod] = useState<'phone' | 'email'>('phone');
+  const [authMethod, setAuthMethod] = useState<'phone' | 'email'>('phone');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -123,7 +124,7 @@ export default function RegisterScreen() {
         newErrors.sports = 'Please select at least one sport';
       }
 
-      if (coachMethod === 'phone') {
+      if (authMethod === 'phone') {
         const cleanPhone = formatPhoneForApi(phone);
         if (!cleanPhone) {
           newErrors.phone = 'Phone number is required';
@@ -212,60 +213,97 @@ export default function RegisterScreen() {
         }
       }
     } else {
-      const cleanPhone = formatPhoneForApi(phone);
-      if (!cleanPhone) {
-        newErrors.phone = 'Phone number is required';
-      } else if (cleanPhone.length < 10) {
-        newErrors.phone = 'Please enter a valid 10-digit phone number';
-      }
+      if (authMethod === 'phone') {
+        const cleanPhone = formatPhoneForApi(phone);
+        if (!cleanPhone) {
+          newErrors.phone = 'Phone number is required';
+        } else if (cleanPhone.length < 10) {
+          newErrors.phone = 'Please enter a valid 10-digit phone number';
+        }
 
-      if (!email.trim()) {
-        newErrors.email = 'Email is required';
-      } else if (!validateEmail(email)) {
-        newErrors.email = 'Please enter a valid email address';
-      }
-      
-      if (!location.trim()) {
-        newErrors.location = 'Location / City is required';
-      }
-      
-      const passError = validatePassword(password);
-      if (passError) {
-        newErrors.password = passError;
-      }
+        setErrors(newErrors);
+        if (Object.keys(newErrors).length > 0) return;
 
-      setErrors(newErrors);
-      if (Object.keys(newErrors).length > 0) return;
+        setScreenError(null);
+        setScreenSuccess(null);
+        setIsSendingOtp(true);
 
-      setScreenError(null);
-      setScreenSuccess(null);
-      setIsSendingOtp(true);
+        try {
+          const payload = {
+            phone: String(cleanPhone),
+            purpose: 'register'
+          };
 
-      try {
-        const payload = {
-          phone: String(cleanPhone),
-          purpose: 'register'
-        };
+          const response = await api.post('/auth/send-otp', payload);
 
-        const response = await api.post('/auth/send-otp', payload);
-
-        if ((response.status === 200 || response.status === 201) && response.data?.success !== false) {
+          if ((response.status === 200 || response.status === 201) && response.data?.success !== false) {
+            setIsSendingOtp(false);
+            setRegistrationPhase('verify');
+            setPhoneOtp('');
+            setResendCooldown(45);
+            setScreenSuccess(`SMS OTP sent successfully to +91 ${cleanPhone}.`);
+          } else {
+            setIsSendingOtp(false);
+            const errInfo = parseAuthError(response.data, role, 'register');
+            if (errInfo.isRateLimit) setResendCooldown(60);
+            setScreenError(errInfo.friendlyMessage);
+          }
+        } catch (err: any) {
           setIsSendingOtp(false);
-          setRegistrationPhase('verify');
-          setPhoneOtp('');
-          setResendCooldown(45);
-          setScreenSuccess(`SMS OTP sent successfully to +91 ${cleanPhone}.`);
-        } else {
-          setIsSendingOtp(false);
-          const errInfo = parseAuthError(response.data, role, 'register');
+          const errInfo = parseAuthError(err, role, 'register');
           if (errInfo.isRateLimit) setResendCooldown(60);
           setScreenError(errInfo.friendlyMessage);
         }
-      } catch (err: any) {
-        setIsSendingOtp(false);
-        const errInfo = parseAuthError(err, role, 'register');
-        if (errInfo.isRateLimit) setResendCooldown(60);
-        setScreenError(errInfo.friendlyMessage);
+      } else {
+        if (!email.trim()) {
+          newErrors.email = 'Email is required';
+        } else if (!validateEmail(email)) {
+          newErrors.email = 'Please enter a valid email address';
+        }
+
+        const passError = validatePassword(password);
+        if (passError) {
+          newErrors.password = passError;
+        }
+
+        setErrors(newErrors);
+        if (Object.keys(newErrors).length > 0) return;
+
+        setScreenError(null);
+        setScreenSuccess(null);
+        setIsSendingOtp(true);
+
+        try {
+          const nameParts = name.trim().split(/\s+/);
+          const firstName = nameParts[0] || name.trim();
+          const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '.';
+          const roleParam = role === 'parent' ? 'parent' : 'player';
+
+          const response = await api.post('/auth/register', {
+            firstName,
+            lastName,
+            email: email.trim().toLowerCase(),
+            password,
+            role: roleParam
+          });
+
+          setIsSendingOtp(false);
+          if ((response.status === 200 || response.status === 201) && response.data?.success !== false) {
+            setRegistrationPhase('verify');
+            setPhoneOtp('');
+            setResendCooldown(45);
+            setScreenSuccess(`Email verification OTP sent to ${email.trim().toLowerCase()}.`);
+          } else {
+            const errInfo = parseAuthError(response.data, role, 'register');
+            if (errInfo.isRateLimit) setResendCooldown(60);
+            setScreenError(errInfo.friendlyMessage);
+          }
+        } catch (err: any) {
+          setIsSendingOtp(false);
+          const errInfo = parseAuthError(err, role, 'register');
+          if (errInfo.isRateLimit) setResendCooldown(60);
+          setScreenError(errInfo.friendlyMessage);
+        }
       }
     }
   };
@@ -282,7 +320,7 @@ export default function RegisterScreen() {
     setIsVerifyingOtp(true);
 
     if (role === 'coach') {
-      if (coachMethod === 'phone') {
+      if (authMethod === 'phone') {
         const cleanPhone = formatPhoneForApi(phone);
         try {
           const phoneRes = await api.post('/auth/coach/verify-otp', {
@@ -293,8 +331,9 @@ export default function RegisterScreen() {
           const data = phoneRes.data;
 
           const realToken = data?.token || data?.jwt || data?.access_token || (data?.data && data?.data?.token);
+          const realRefreshToken = data?.refreshToken || data?.refresh_token || (data?.data && (data?.data?.refreshToken || data?.data?.refresh_token));
           if (realToken) {
-            setToken(realToken);
+            setTokens(realToken, realRefreshToken);
           }
 
           const coachObj = data?.data || data?.coach || data?.user;
@@ -337,8 +376,9 @@ export default function RegisterScreen() {
           const data = emailRes.data;
 
           const realToken = data?.token || data?.jwt || data?.access_token || (data?.data && data?.data?.token);
+          const realRefreshToken = data?.refreshToken || data?.refresh_token || (data?.data && (data?.data?.refreshToken || data?.data?.refresh_token));
           if (realToken) {
-            setToken(realToken);
+            setTokens(realToken, realRefreshToken);
           }
 
           const coachObj = data?.data || data?.coach || data?.user;
@@ -373,74 +413,103 @@ export default function RegisterScreen() {
         }
       }
     } else {
-      try {
-        const cleanPhone = formatPhoneForApi(phone);
-        const nameParts = name.trim().split(/\s+/);
-        const firstName = nameParts[0] || '';
-        const lastName = nameParts.slice(1).join(' ') || '.';
-        const roleParam = role === 'individual' ? 'player' : 'parent';
+      if (authMethod === 'email') {
+        const cleanEmail = email.trim().toLowerCase();
+        try {
+          const emailRes = await api.post('/auth/verify-email-otp', {
+            email: cleanEmail,
+            otp: String(cleanOtp)
+          });
+          const data = emailRes.data;
 
-        const verifyPayload: any = {
-          phone: String(cleanPhone),
-          otp: String(cleanOtp),
-          purpose: 'register',
-          firstName,
-          lastName,
-          role: roleParam,
-          email: email.trim().toLowerCase(),
-          password,
-          location: location.trim(),
-          address: location.trim()
-        };
-        if (referralCode) {
-          verifyPayload.referralCode = referralCode.trim();
-        }
+          let realToken = data?.token || data?.jwt || data?.access_token || (data?.data && data?.data?.token);
+          const realRefreshToken = data?.refreshToken || data?.refresh_token || (data?.data && (data?.data?.refreshToken || data?.data?.refresh_token));
 
-        const res = await api.post('/auth/verify-otp', verifyPayload);
-        const data = res.data;
-
-        let realToken = data?.token || data?.jwt || data?.access_token || (data?.data && data?.data?.token);
-
-        if (!realToken) {
-          try {
-            await api.post('/auth/register', verifyPayload);
-          } catch (regErr) {
-            console.warn('Register fallback notice:', regErr);
+          if (!realToken) {
+            try {
+              const loginRes = await api.post('/auth/login', {
+                email: cleanEmail,
+                password
+              });
+              realToken = loginRes.data?.token || loginRes.data?.jwt || loginRes.data?.access_token || (loginRes.data?.data && loginRes.data?.data?.token);
+            } catch (_) {}
           }
 
-          try {
-            const loginRes = await api.post('/auth/login', {
-              email: email.trim().toLowerCase(),
-              password
-            });
-            realToken = loginRes.data?.token || loginRes.data?.jwt || loginRes.data?.access_token || (loginRes.data?.data && loginRes.data?.data?.token);
-          } catch (loginErr) {
-            console.warn('Customer auto-login notice:', loginErr);
+          if (realToken) {
+            setTokens(realToken, realRefreshToken);
           }
-        }
 
-        if (realToken) {
-          setToken(realToken);
-        }
-        const userObj = data?.user || data?.data?.user || data?.data;
-        setUser({
-          id: userObj?._id || userObj?.id || '1',
-          name: name.trim(),
-          phone: String(cleanPhone),
-          email: email.trim().toLowerCase(),
-          location: location.trim(),
-          role: role === 'individual' ? 'individual' : 'parent',
-          status: 'active',
-          isRegistered: true,
-        });
+          const userObj = data?.user || data?.data?.user || data?.data;
+          setUser({
+            id: userObj?._id || userObj?.id || '1',
+            name: name.trim(),
+            phone: '',
+            email: cleanEmail,
+            location: location.trim(),
+            role: role === 'individual' ? 'individual' : 'parent',
+            status: 'active',
+            isRegistered: true,
+          });
 
-        setIsVerifyingOtp(false);
-        setShowWelcomeModal(true);
-      } catch (err: any) {
-        setIsVerifyingOtp(false);
-        const errInfo = parseAuthError(err, role, 'otp');
-        if (errInfo.isRateLimit) setResendCooldown(60);
-        setScreenError(errInfo.friendlyMessage);
+          setIsVerifyingOtp(false);
+          setShowWelcomeModal(true);
+        } catch (err: any) {
+          setIsVerifyingOtp(false);
+          const errInfo = parseAuthError(err, role, 'otp');
+          if (errInfo.isRateLimit) setResendCooldown(60);
+          setScreenError(errInfo.friendlyMessage);
+        }
+      } else {
+        try {
+          const cleanPhone = formatPhoneForApi(phone);
+          const nameParts = name.trim().split(/\s+/);
+          const firstName = nameParts[0] || '';
+          const lastName = nameParts.slice(1).join(' ') || '.';
+          const roleParam = role === 'individual' ? 'player' : 'parent';
+
+          const verifyPayload: any = {
+            phone: String(cleanPhone),
+            otp: String(cleanOtp),
+            purpose: 'register',
+            firstName,
+            lastName,
+            role: roleParam,
+            location: location.trim(),
+            address: location.trim()
+          };
+          if (referralCode) {
+            verifyPayload.referralCode = referralCode.trim();
+          }
+
+          const res = await api.post('/auth/verify-otp', verifyPayload);
+          const data = res.data;
+
+          const realToken = data?.token || data?.jwt || data?.access_token || (data?.data && data?.data?.token);
+          const realRefreshToken = data?.refreshToken || data?.refresh_token || (data?.data && (data?.data?.refreshToken || data?.data?.refresh_token));
+
+          if (realToken) {
+            setTokens(realToken, realRefreshToken);
+          }
+          const userObj = data?.user || data?.data?.user || data?.data;
+          setUser({
+            id: userObj?._id || userObj?.id || '1',
+            name: name.trim(),
+            phone: String(cleanPhone),
+            email: userObj?.email || '',
+            location: location.trim(),
+            role: role === 'individual' ? 'individual' : 'parent',
+            status: 'active',
+            isRegistered: true,
+          });
+
+          setIsVerifyingOtp(false);
+          setShowWelcomeModal(true);
+        } catch (err: any) {
+          setIsVerifyingOtp(false);
+          const errInfo = parseAuthError(err, role, 'otp');
+          if (errInfo.isRateLimit) setResendCooldown(60);
+          setScreenError(errInfo.friendlyMessage);
+        }
       }
     }
   };
@@ -451,7 +520,7 @@ export default function RegisterScreen() {
     setScreenError(null);
     try {
       if (role === 'coach') {
-        if (coachMethod === 'phone') {
+        if (authMethod === 'phone') {
           const cleanPhone = formatPhoneForApi(phone);
           const response = await api.post('/auth/coach/send-otp', {
             phone: String(cleanPhone),
@@ -482,19 +551,35 @@ export default function RegisterScreen() {
           }
         }
       } else {
-        const cleanPhone = formatPhoneForApi(phone);
-        const response = await api.post('/auth/send-otp', {
-          phone: String(cleanPhone),
-          purpose: 'register'
-        });
-        setIsResendingOtp(false);
-        if ((response.status === 200 || response.status === 201) && response.data?.success !== false) {
-          setResendCooldown(45);
-          setScreenSuccess(`A new SMS verification code has been sent to +91 ${cleanPhone}.`);
+        if (authMethod === 'phone') {
+          const cleanPhone = formatPhoneForApi(phone);
+          const response = await api.post('/auth/send-otp', {
+            phone: String(cleanPhone),
+            purpose: 'register'
+          });
+          setIsResendingOtp(false);
+          if ((response.status === 200 || response.status === 201) && response.data?.success !== false) {
+            setResendCooldown(45);
+            setScreenSuccess(`A new SMS verification code has been sent to +91 ${cleanPhone}.`);
+          } else {
+            const errInfo = parseAuthError(response.data, role, 'register');
+            if (errInfo.isRateLimit) setResendCooldown(60);
+            setScreenError(errInfo.friendlyMessage);
+          }
         } else {
-          const errInfo = parseAuthError(response.data, role, 'register');
-          if (errInfo.isRateLimit) setResendCooldown(60);
-          setScreenError(errInfo.friendlyMessage);
+          const cleanEmail = email.trim().toLowerCase();
+          const response = await api.post('/auth/resend-email-otp', {
+            email: cleanEmail
+          });
+          setIsResendingOtp(false);
+          if ((response.status === 200 || response.status === 201) && response.data?.success !== false) {
+            setResendCooldown(45);
+            setScreenSuccess(`A new verification code has been sent to ${cleanEmail}.`);
+          } else {
+            const errInfo = parseAuthError(response.data, role, 'register');
+            if (errInfo.isRateLimit) setResendCooldown(60);
+            setScreenError(errInfo.friendlyMessage);
+          }
         }
       }
     } catch (err: any) {
@@ -674,36 +759,38 @@ export default function RegisterScreen() {
                       ? 'Create an account to track your progress and book expert coaching.'
                       : 'Get started by filling out your details below.')
                 )}
-                {registrationPhase === 'verify' && "Verify your Mobile Number"}
+                {registrationPhase === 'verify' && (authMethod === 'email' ? 'Verify your Email Address' : 'Verify your Mobile Number')}
               </Typography>
             </View>
           )}
 
-          {role === 'coach' && registrationPhase === 'input' && (
+          {registrationPhase === 'input' && (
             <>
-              <View className="flex-row justify-between items-center mb-4">
-                <Typography variant="h2" color="secondary" weight="bold" className="text-[#0F2C59] text-lg font-outfit-bold">
-                  Coach Registration
-                </Typography>
-                {!showReferralInput && (
-                  <TouchableOpacity onPress={() => setShowReferralInput(true)}>
-                    <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold">
-                      Have A Referral Code? <Typography variant="caption" className="text-[#FF5100] font-outfit-bold" weight="bold">Enter</Typography>
-                    </Typography>
-                  </TouchableOpacity>
-                )}
-              </View>
+              {role === 'coach' && (
+                <View className="flex-row justify-between items-center mb-4">
+                  <Typography variant="h2" color="secondary" weight="bold" className="text-[#0F2C59] text-lg font-outfit-bold">
+                    Coach Registration
+                  </Typography>
+                  {!showReferralInput && (
+                    <TouchableOpacity onPress={() => setShowReferralInput(true)}>
+                      <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold">
+                        Have A Referral Code? <Typography variant="caption" className="text-[#FF5100] font-outfit-bold" weight="bold">Enter</Typography>
+                      </Typography>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
 
               <View className="flex-row bg-gray-200 rounded-full p-1 mb-6">
                 <TouchableOpacity 
                   onPress={() => {
-                    setCoachMethod('phone');
+                    setAuthMethod('phone');
                     setErrors({});
                     setScreenError(null);
                     setScreenSuccess(null);
                   }} 
                   className="flex-1 py-3 rounded-full items-center"
-                  style={coachMethod === 'phone' ? {
+                  style={authMethod === 'phone' ? {
                     backgroundColor: 'white',
                     shadowColor: '#000',
                     shadowOffset: { width: 0, height: 1 },
@@ -712,19 +799,19 @@ export default function RegisterScreen() {
                     elevation: 1
                   } : {}}
                 >
-                  <Typography variant="subtitle2" color={coachMethod === 'phone' ? 'secondary' : 'muted'} weight="bold" className="font-outfit-bold">
+                  <Typography variant="subtitle2" color={authMethod === 'phone' ? 'secondary' : 'muted'} weight="bold" className="font-outfit-bold">
                     Phone
                   </Typography>
                 </TouchableOpacity>
                 <TouchableOpacity 
                   onPress={() => {
-                    setCoachMethod('email');
+                    setAuthMethod('email');
                     setErrors({});
                     setScreenError(null);
                     setScreenSuccess(null);
                   }} 
                   className="flex-1 py-3 rounded-full items-center"
-                  style={coachMethod === 'email' ? {
+                  style={authMethod === 'email' ? {
                     backgroundColor: 'white',
                     shadowColor: '#000',
                     shadowOffset: { width: 0, height: 1 },
@@ -733,7 +820,7 @@ export default function RegisterScreen() {
                     elevation: 1
                   } : {}}
                 >
-                  <Typography variant="subtitle2" color={coachMethod === 'email' ? 'secondary' : 'muted'} weight="bold" className="font-outfit-bold">
+                  <Typography variant="subtitle2" color={authMethod === 'email' ? 'secondary' : 'muted'} weight="bold" className="font-outfit-bold">
                     Email
                   </Typography>
                 </TouchableOpacity>
@@ -764,8 +851,8 @@ export default function RegisterScreen() {
                 error={errors.name}
               />
 
-              {role === 'coach' ? (
-                coachMethod === 'phone' ? (
+              {authMethod === 'phone' ? (
+                <>
                   <TextInput 
                     label="Phone Number"
                     placeholder="Enter 10-digit mobile number" 
@@ -779,55 +866,25 @@ export default function RegisterScreen() {
                     maxLength={10}
                     error={errors.phone}
                   />
-                ) : (
-                  <>
-                    <TextInput 
-                      label="Email Address"
-                      placeholder="Enter your email" 
-                      keyboardType="email-address" 
-                      value={email} 
-                      onChangeText={(text) => {
-                        setEmail(text);
-                        validateField('email', text);
-                      }}
-                      onBlur={() => validateField('email', email)}
-                      autoCapitalize="none" 
-                      error={errors.email}
-                    />
 
+                  {role !== 'coach' && (
                     <TextInput 
-                      label="Password"
-                      placeholder="Create password (min 6 characters)" 
-                      secureTextEntry 
-                      isPassword
-                      value={password} 
+                      label="Location / City (Optional)"
+                      placeholder="e.g. Hyderabad, TS" 
+                      value={location} 
                       onChangeText={(text) => {
-                        setPassword(text);
-                        validateField('password', text);
+                        setLocation(text);
+                        validateField('location', text);
                       }}
-                      onBlur={() => validateField('password', password)}
-                      error={errors.password}
+                      onBlur={() => validateField('location', location)}
+                      error={errors.location}
                     />
-                  </>
-                )
+                  )}
+                </>
               ) : (
                 <>
                   <TextInput 
-                    label="Phone Number"
-                    placeholder="Enter mobile number" 
-                    keyboardType="phone-pad" 
-                    value={phone} 
-                    onChangeText={(text) => {
-                      setPhone(text);
-                      validateField('phone', text);
-                    }}
-                    onBlur={() => validateField('phone', phone)}
-                    maxLength={10}
-                    error={errors.phone}
-                  />
-                  
-                  <TextInput 
-                    label="Email"
+                    label="Email Address"
                     placeholder="Enter your email" 
                     keyboardType="email-address" 
                     value={email} 
@@ -841,20 +898,8 @@ export default function RegisterScreen() {
                   />
 
                   <TextInput 
-                    label="Location / City"
-                    placeholder="e.g. Hyderabad, TS" 
-                    value={location} 
-                    onChangeText={(text) => {
-                      setLocation(text);
-                      validateField('location', text);
-                    }}
-                    onBlur={() => validateField('location', location)}
-                    error={errors.location}
-                  />
-                  
-                  <TextInput 
                     label="Password"
-                    placeholder="Create a password" 
+                    placeholder="Create password (min 6 characters)" 
                     secureTextEntry 
                     isPassword
                     value={password} 
@@ -865,6 +910,20 @@ export default function RegisterScreen() {
                     onBlur={() => validateField('password', password)}
                     error={errors.password}
                   />
+
+                  {role !== 'coach' && (
+                    <TextInput 
+                      label="Location / City (Optional)"
+                      placeholder="e.g. Hyderabad, TS" 
+                      value={location} 
+                      onChangeText={(text) => {
+                        setLocation(text);
+                        validateField('location', text);
+                      }}
+                      onBlur={() => validateField('location', location)}
+                      error={errors.location}
+                    />
+                  )}
                 </>
               )}
 
@@ -903,22 +962,22 @@ export default function RegisterScreen() {
               <View className="items-center mb-6">
                 <View className="w-16 h-16 rounded-full bg-orange-50 items-center justify-center mb-3 border border-orange-100">
                   <Ionicons 
-                    name={role === 'coach' && coachMethod === 'email' ? "mail-outline" : "phone-portrait-outline"} 
+                    name={authMethod === 'email' ? "mail-outline" : "phone-portrait-outline"} 
                     size={32} 
                     color="#FF5100" 
                   />
                 </View>
                 <Typography variant="h2" color="secondary" weight="bold" className="mb-2 text-center font-outfit-bold text-xl">
-                  {role === 'coach' && coachMethod === 'email' ? 'Verify Email Address' : 'Verify Mobile Number'}
+                  {authMethod === 'email' ? 'Verify Email Address' : 'Verify Mobile Number'}
                 </Typography>
                 <Typography variant="body2" color="muted" className="text-center font-outfit text-sm px-4">
-                  {role === 'coach' && coachMethod === 'email'
+                  {authMethod === 'email'
                     ? `Please enter the 6-digit verification code sent to ${email}.`
                     : `Please enter the 6-digit SMS verification code sent to +91 ${phone}.`}
                 </Typography>
                 <TouchableOpacity onPress={() => setRegistrationPhase('input')} className="mt-3 py-1.5 px-4 bg-white border border-gray-200 rounded-full shadow-sm">
                   <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-xs text-gray-700">
-                    {role === 'coach' && coachMethod === 'email' ? 'Edit Details / Email' : 'Edit Details / Phone'}
+                    {authMethod === 'email' ? 'Edit Details / Email' : 'Edit Details / Phone'}
                   </Typography>
                 </TouchableOpacity>
               </View>
@@ -931,22 +990,22 @@ export default function RegisterScreen() {
                     </View>
                     <View className="flex-1">
                       <Typography variant="subtitle2" weight="bold" color="secondary" className="font-outfit-bold">
-                        {role === 'coach' && coachMethod === 'email' ? 'Email Verification Code' : 'SMS Verification Code'}
+                        {authMethod === 'email' ? 'Email Verification Code' : 'SMS Verification Code'}
                       </Typography>
                       <Typography variant="caption" color="muted" className="font-outfit">
-                        {role === 'coach' && coachMethod === 'email' ? `Sent to ${email}` : `Sent to +91 ${phone}`}
+                        {authMethod === 'email' ? `Sent to ${email}` : `Sent to +91 ${phone}`}
                       </Typography>
                     </View>
                   </View>
                 </View>
 
-                <TextInput 
-                  placeholder="• • • • • •" 
+                <OtpInput 
                   value={phoneOtp} 
-                  onChangeText={setPhoneOtp} 
-                  keyboardType="number-pad"
-                  maxLength={6}
-                  className="text-center text-2xl tracking-[8px] font-bold h-14 bg-gray-50 rounded-xl border border-gray-200"
+                  onChange={setPhoneOtp} 
+                  onComplete={() => handleVerifyOtp()}
+                  autoFocus
+                  disabled={isVerifyingOtp}
+                  error={screenError ? true : false}
                 />
 
                 <TouchableOpacity 
@@ -964,7 +1023,7 @@ export default function RegisterScreen() {
                       ? "Resending Code..." 
                       : (resendCooldown > 0 
                         ? `Resend OTP in ${resendCooldown}s` 
-                        : (role === 'coach' && coachMethod === 'email' 
+                        : (authMethod === 'email' 
                           ? "Didn't receive email? Resend Email OTP" 
                           : "Didn't receive SMS? Resend Mobile OTP"))}
                   </Typography>
@@ -975,7 +1034,7 @@ export default function RegisterScreen() {
                 title="Verify & Complete Registration" 
                 onPress={handleVerifyOtp} 
                 isLoading={isVerifyingOtp} 
-                disabled={phoneOtp.trim().length < 4 || isVerifyingOtp}
+                disabled={phoneOtp.trim().length < 6 || isVerifyingOtp}
               />
             </View>
           )}

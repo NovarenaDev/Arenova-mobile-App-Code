@@ -80,6 +80,118 @@ export default function ScheduleScreen() {
     }
   });
 
+  const { data: availabilityData, refetch: refetchAvailability } = useQuery({
+    queryKey: ['coachRollingAvailability'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v2/availability');
+        return res.data?.data || res.data || {};
+      } catch {
+        return {};
+      }
+    }
+  });
+
+  const [availabilityConflict, setAvailabilityConflict] = useState<string | null>(null);
+  const [togglingDate, setTogglingDate] = useState<string | null>(null);
+
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
+  const [leaveStartDate, setLeaveStartDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [leaveEndDate, setLeaveEndDate] = useState(() => new Date().toISOString().split('T')[0]);
+  const [leaveType, setLeaveType] = useState<'PAID' | 'UNPAID'>('PAID');
+  const [leaveReason, setLeaveReason] = useState('');
+  const [isSubmittingLeave, setIsSubmittingLeave] = useState(false);
+
+  const { data: leaveRequestsData, refetch: refetchLeaveRequests } = useQuery({
+    queryKey: ['coachLeaveRequests'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v2/leave', { params: { page: 1, limit: 30 } });
+        const raw = res.data?.data || res.data?.leaves || res.data || [];
+        return Array.isArray(raw) ? raw : [];
+      } catch {
+        return [];
+      }
+    }
+  });
+
+  const handleSubmitLeave = async () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(leaveStartDate.trim()) || !/^\d{4}-\d{2}-\d{2}$/.test(leaveEndDate.trim())) {
+      Alert.alert('Invalid Date', 'Please enter dates in YYYY-MM-DD format.');
+      return;
+    }
+    if (!leaveReason.trim()) {
+      Alert.alert('Reason Required', 'Please enter a brief reason for your leave request.');
+      return;
+    }
+    setIsSubmittingLeave(true);
+    try {
+      await api.post('/coach-app/v2/leave', {
+        startDate: leaveStartDate.trim(),
+        endDate: leaveEndDate.trim(),
+        type: leaveType,
+        reason: leaveReason.trim(),
+      });
+      await refetchLeaveRequests();
+      setShowLeaveModal(false);
+      setLeaveReason('');
+      Alert.alert('Leave Requested', 'Your leave request has been submitted for admin review.');
+    } catch (err: any) {
+      Alert.alert('Leave Request Notice', err?.response?.data?.message || err?.message || 'Unable to submit leave request.');
+    } finally {
+      setIsSubmittingLeave(false);
+    }
+  };
+
+  const rolling30Days = useMemo(() => {
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const rawMap: Record<string, boolean> = {};
+    const list = Array.isArray(availabilityData)
+      ? availabilityData
+      : (Array.isArray(availabilityData?.days) ? availabilityData.days : Array.isArray(availabilityData?.dates) ? availabilityData.dates : []);
+    list.forEach((item: any) => {
+      const dStr = item?.date || item?.day;
+      if (dStr) rawMap[dStr] = item?.available !== false;
+    });
+    if (!Array.isArray(availabilityData) && typeof availabilityData === 'object' && availabilityData !== null) {
+      Object.keys(availabilityData).forEach((k) => {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(k)) {
+          const val = availabilityData[k];
+          rawMap[k] = typeof val === 'boolean' ? val : (val?.available !== false);
+        }
+      });
+    }
+
+    return Array.from({ length: 30 }, (_, idx) => {
+      const d = new Date();
+      d.setDate(d.getDate() + idx);
+      const iso = d.toISOString().split('T')[0];
+      return {
+        iso,
+        dayName: days[d.getDay()],
+        dateNum: d.getDate(),
+        monthName: months[d.getMonth()],
+        available: rawMap[iso] !== undefined ? rawMap[iso] : false,
+      };
+    });
+  }, [availabilityData]);
+
+  const handleToggleDayAvailability = async (dateIso: string, currentAvailable: boolean) => {
+    setAvailabilityConflict(null);
+    setTogglingDate(dateIso);
+    try {
+      await api.put(`/coach-app/v2/availability/${dateIso}`, { available: !currentAvailable });
+      await refetchAvailability();
+    } catch (err: any) {
+      const msg = err?.response?.data?.message || err?.message || 'Unable to update availability for this date.';
+      setAvailabilityConflict(msg);
+      Alert.alert('Availability Notice', msg);
+    } finally {
+      setTogglingDate(null);
+    }
+  };
+
   const coachRegisteredSports = useMemo(() => {
     const list: string[] = [];
     const add = (item: any) => {
@@ -928,8 +1040,131 @@ export default function ScheduleScreen() {
         </View>
 
         <Typography variant="body1" color="muted" className="mb-4 font-outfit">
-          Manage dynamic slot availability configurations
+          Manage your coaching availability and schedule slots
         </Typography>
+
+        {/* Rolling 30-Day Availability Card */}
+        <View className="bg-white rounded-2xl p-4 mb-5 border border-gray-100 shadow-sm">
+          <View className="flex-row items-center justify-between mb-2">
+            <View className="flex-row items-center">
+              <Ionicons name="calendar-outline" size={18} color="#FF5100" />
+              <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px] ml-1.5">
+                30-Day Availability Calendar
+              </Typography>
+            </View>
+            <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+              Tap a day to toggle
+            </Typography>
+          </View>
+
+          {availabilityConflict && (
+            <View className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 mb-2.5 flex-row items-center">
+              <Ionicons name="alert-circle" size={16} color="#D97706" />
+              <Typography variant="caption" className="text-amber-800 font-outfit text-[11px] ml-1.5 flex-1">
+                {availabilityConflict}
+              </Typography>
+            </View>
+          )}
+
+          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+            <View className="flex-row gap-2 py-1">
+              {rolling30Days.map((day) => {
+                const isBusy = togglingDate === day.iso;
+                return (
+                  <TouchableOpacity
+                    key={day.iso}
+                    disabled={isBusy}
+                    onPress={() => handleToggleDayAvailability(day.iso, day.available)}
+                    activeOpacity={0.8}
+                    className={`w-[58px] py-2.5 rounded-xl border items-center justify-center ${
+                      day.available
+                        ? 'bg-emerald-50 border-emerald-400'
+                        : 'bg-[#F8FAFC] border-gray-200'
+                    }`}
+                  >
+                    <Typography
+                      variant="caption"
+                      className={`font-outfit text-[10px] ${day.available ? 'text-emerald-700' : 'text-gray-500'}`}
+                    >
+                      {day.dayName}
+                    </Typography>
+                    <Typography
+                      variant="subtitle2"
+                      weight="bold"
+                      className={`font-outfit-bold text-[15px] my-0.5 ${day.available ? 'text-emerald-900' : 'text-[#0F2C59]'}`}
+                    >
+                      {day.dateNum}
+                    </Typography>
+                    <Typography
+                      variant="caption"
+                      className={`font-outfit text-[9px] ${day.available ? 'text-emerald-700' : 'text-gray-400'}`}
+                    >
+                      {day.monthName}
+                    </Typography>
+                    <View className="mt-1">
+                      {isBusy ? (
+                        <ActivityIndicator size="small" color="#FF5100" />
+                      ) : (
+                        <View className={`w-2 h-2 rounded-full ${day.available ? 'bg-emerald-500' : 'bg-gray-300'}`} />
+                      )}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </ScrollView>
+        </View>
+
+        {/* Leave Requests Card (for Permanent Coaches / Leave Tracking) */}
+        <View className="bg-white rounded-2xl p-4 mb-5 border border-gray-100 shadow-sm">
+          <View className="flex-row items-center justify-between mb-2">
+            <View className="flex-row items-center">
+              <Ionicons name="briefcase-outline" size={18} color="#0F2C59" />
+              <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px] ml-1.5">
+                Leave Requests
+              </Typography>
+            </View>
+            <TouchableOpacity
+              onPress={() => setShowLeaveModal(true)}
+              className="bg-[#FFF0E6] px-3 py-1.5 rounded-full flex-row items-center"
+            >
+              <Ionicons name="add" size={14} color="#FF5100" />
+              <Typography variant="caption" weight="bold" className="font-outfit-bold text-[11px] ml-0.5" style={{ color: '#FF5100' }}>
+                Request Leave
+              </Typography>
+            </TouchableOpacity>
+          </View>
+
+          {Array.isArray(leaveRequestsData) && leaveRequestsData.length > 0 ? (
+            <View className="gap-2 mt-1">
+              {leaveRequestsData.slice(0, 3).map((lv: any, idx: number) => {
+                const st = String(lv.status || 'PENDING').toUpperCase();
+                const badgeColor = st === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : st === 'REJECTED' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800';
+                return (
+                  <View key={lv._id || lv.id || idx} className="bg-[#F8FAFC] rounded-xl p-2.5 border border-gray-100 flex-row items-center justify-between">
+                    <View className="flex-1 mr-2">
+                      <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[12px]">
+                        {lv.startDate}{lv.endDate && lv.endDate !== lv.startDate ? ` → ${lv.endDate}` : ''} ({lv.type || 'PAID'})
+                      </Typography>
+                      <Typography variant="caption" color="muted" className="font-outfit text-[11px]" numberOfLines={1}>
+                        {lv.reason || 'Leave request'}
+                      </Typography>
+                    </View>
+                    <View className={`px-2 py-0.5 rounded-full ${badgeColor.split(' ')[0]}`}>
+                      <Typography variant="caption" weight="bold" className={`font-outfit-bold text-[10px] ${badgeColor.split(' ')[1]}`}>
+                        {st}
+                      </Typography>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+          ) : (
+            <Typography variant="caption" color="muted" className="font-outfit text-[12px]">
+              No leave requests submitted yet.
+            </Typography>
+          )}
+        </View>
 
         {deleteError && (
           <View className="mb-4 bg-red-50 border border-red-200 rounded-2xl p-4 flex-row items-start shadow-sm animate-fade-in">
@@ -1393,6 +1628,79 @@ export default function ScheduleScreen() {
         iconName="trash"
         isLoading={deleteSlotMutation.isPending}
       />
+
+      {/* Leave Request Modal */}
+      <Modal
+        visible={showLeaveModal}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setShowLeaveModal(false)}
+      >
+        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} className="flex-1 bg-black/50 justify-end">
+          <View className="bg-white rounded-t-3xl p-6" style={{ paddingBottom: Math.max(insets.bottom + 20, 28) }}>
+            <View className="flex-row items-center justify-between mb-4">
+              <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold">
+                Request Leave
+              </Typography>
+              <TouchableOpacity onPress={() => setShowLeaveModal(false)} className="p-1.5 bg-gray-100 rounded-full">
+                <Ionicons name="close" size={20} color="#0F2C59" />
+              </TouchableOpacity>
+            </View>
+
+            <View className="flex-row bg-[#EEF3F9] rounded-full p-1 mb-4">
+              <TouchableOpacity
+                onPress={() => setLeaveType('PAID')}
+                className={`flex-1 py-2 rounded-full items-center ${leaveType === 'PAID' ? 'bg-[#0B1E3D]' : ''}`}
+              >
+                <Typography variant="caption" weight="bold" className={`font-outfit-bold ${leaveType === 'PAID' ? 'text-white' : 'text-gray-600'}`}>
+                  Paid Leave
+                </Typography>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => setLeaveType('UNPAID')}
+                className={`flex-1 py-2 rounded-full items-center ${leaveType === 'UNPAID' ? 'bg-[#0B1E3D]' : ''}`}
+              >
+                <Typography variant="caption" weight="bold" className={`font-outfit-bold ${leaveType === 'UNPAID' ? 'text-white' : 'text-gray-600'}`}>
+                  Unpaid Leave
+                </Typography>
+              </TouchableOpacity>
+            </View>
+
+            <View className="flex-row gap-3 mb-2">
+              <View className="flex-1">
+                <TextInput
+                  label="Start Date (YYYY-MM-DD)"
+                  placeholder="2026-12-15"
+                  value={leaveStartDate}
+                  onChangeText={setLeaveStartDate}
+                />
+              </View>
+              <View className="flex-1">
+                <TextInput
+                  label="End Date (YYYY-MM-DD)"
+                  placeholder="2026-12-15"
+                  value={leaveEndDate}
+                  onChangeText={setLeaveEndDate}
+                />
+              </View>
+            </View>
+
+            <TextInput
+              label="Reason"
+              placeholder="Personal leave, medical, etc."
+              value={leaveReason}
+              onChangeText={setLeaveReason}
+            />
+
+            <Button
+              title="Submit Leave Request"
+              onPress={handleSubmitLeave}
+              isLoading={isSubmittingLeave}
+              className="mt-2"
+            />
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </SafeAreaView>
   );
 }

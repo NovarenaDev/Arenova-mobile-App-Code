@@ -38,6 +38,7 @@ export interface Child {
 
 interface AuthState {
   token: string | null;
+  refreshToken: string | null;
   user: User | null;
   children: Child[];
   isLoading: boolean;
@@ -45,6 +46,8 @@ interface AuthState {
   soundEnabled: boolean;
   vibrationEnabled: boolean;
   setToken: (token: string | null) => void;
+  setRefreshToken: (refreshToken: string | null) => void;
+  setTokens: (token: string | null, refreshToken?: string | null) => void;
   setUser: (user: User | null) => void;
   setChildren: (children: Child[]) => void;
   addChild: (child: Child) => void;
@@ -59,6 +62,7 @@ interface AuthState {
 
 export const useAuthStore = create<AuthState>((set, get) => ({
   token: null,
+  refreshToken: null,
   user: null,
   children: [],
   isLoading: true,
@@ -74,6 +78,37 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       safeStorage.deleteItem('auth_token').catch(console.error);
     }
     set({ token: cleanToken });
+  },
+
+  setRefreshToken: (refreshToken) => {
+    const cleanRefresh = refreshToken ? refreshToken.trim() : null;
+    if (cleanRefresh) {
+      safeStorage.setItem('auth_refresh_token', cleanRefresh).catch(console.error);
+    } else {
+      safeStorage.deleteItem('auth_refresh_token').catch(console.error);
+    }
+    set({ refreshToken: cleanRefresh });
+  },
+
+  setTokens: (token, refreshToken) => {
+    const cleanToken = token ? token.trim() : null;
+    if (cleanToken) {
+      safeStorage.setItem('auth_token', cleanToken).catch(console.error);
+    } else {
+      safeStorage.deleteItem('auth_token').catch(console.error);
+    }
+
+    if (refreshToken !== undefined) {
+      const cleanRefresh = refreshToken ? refreshToken.trim() : null;
+      if (cleanRefresh) {
+        safeStorage.setItem('auth_refresh_token', cleanRefresh).catch(console.error);
+      } else {
+        safeStorage.deleteItem('auth_refresh_token').catch(console.error);
+      }
+      set({ token: cleanToken, refreshToken: cleanRefresh });
+    } else {
+      set({ token: cleanToken });
+    }
   },
 
   setUser: (user) => {
@@ -135,19 +170,21 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   logout: () => {
     safeStorage.deleteItem('auth_token').catch(console.error);
+    safeStorage.deleteItem('auth_refresh_token').catch(console.error);
     safeStorage.deleteItem('auth_user').catch(console.error);
     safeStorage.deleteItem('parent_children').catch(console.error);
     safeStorage.deleteItem('selected_location_id').catch(console.error);
     safeStorage.deleteItem('pref_sound').catch(console.error);
     safeStorage.deleteItem('pref_vibration').catch(console.error);
     queryClient.clear();
-    set({ token: null, user: null, children: [], selectedLocationId: null, soundEnabled: true, vibrationEnabled: true });
+    set({ token: null, refreshToken: null, user: null, children: [], selectedLocationId: null, soundEnabled: true, vibrationEnabled: true });
   },
 
   hydrateAuth: async () => {
     try {
-      const [token, userStr, childrenStr, selectedLocationId, soundVal, vibrationVal] = await Promise.all([
+      const [token, refreshToken, userStr, childrenStr, selectedLocationId, soundVal, vibrationVal] = await Promise.all([
         safeStorage.getItem('auth_token'),
+        safeStorage.getItem('auth_refresh_token'),
         safeStorage.getItem('auth_user'),
         safeStorage.getItem('parent_children'),
         safeStorage.getItem('selected_location_id'),
@@ -175,9 +212,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       }
 
       const validToken = token && token.trim().length > 0 ? token.trim() : null;
+      const validRefreshToken = refreshToken && refreshToken.trim().length > 0 ? refreshToken.trim() : null;
 
       set({
         token: validToken,
+        refreshToken: validRefreshToken,
         user: parsedUser,
         children: parsedChildren,
         selectedLocationId: selectedLocationId || null,

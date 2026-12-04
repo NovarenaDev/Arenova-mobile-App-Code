@@ -2,16 +2,38 @@ import React, { useState } from 'react';
 import { View, ScrollView, TouchableOpacity, Switch, Share, Platform, Modal, ActivityIndicator, KeyboardAvoidingView } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { Typography, Button, TextInput } from '@/components/ui';
+import { Typography, Button, TextInput, OtpInput } from '@/components/ui';
 import { useRouter } from 'expo-router';
 import { useAuthStore, showThemedModal } from '@/store';
 import { api } from '@/services/api';
+import { queryClient } from '@/services/queryClient';
 
 export default function SettingsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, setUser, soundEnabled, vibrationEnabled, setSoundEnabled, setVibrationEnabled } = useAuthStore();
   const [modalDocType, setModalDocType] = useState<'support' | 'privacy' | 'terms' | null>(null);
+
+  // Phone Change Verification State
+  const [isPhoneModalVisible, setIsPhoneModalVisible] = useState(false);
+  const [phoneStep, setPhoneStep] = useState<1 | 2>(1);
+  const [newPhone, setNewPhone] = useState('');
+  const [phoneOtp, setPhoneOtp] = useState('');
+  const [phoneError, setPhoneError] = useState<string | null>(null);
+  const [phoneSuccess, setPhoneSuccess] = useState<string | null>(null);
+  const [isSendingPhoneOtp, setIsSendingPhoneOtp] = useState(false);
+  const [isVerifyingPhone, setIsVerifyingPhone] = useState(false);
+
+  // Email Change Verification State
+  const [isEmailModalVisible, setIsEmailModalVisible] = useState(false);
+  const [emailStep, setEmailStep] = useState<1 | 2>(1);
+  const [newEmail, setNewEmail] = useState('');
+  const [emailOtp, setEmailOtp] = useState('');
+  const [emailNewPassword, setEmailNewPassword] = useState('');
+  const [emailError, setEmailError] = useState<string | null>(null);
+  const [emailSuccess, setEmailSuccess] = useState<string | null>(null);
+  const [isSendingEmailOtp, setIsSendingEmailOtp] = useState(false);
+  const [isVerifyingEmail, setIsVerifyingEmail] = useState(false);
 
   const [isPasswordModalVisible, setIsPasswordModalVisible] = useState(false);
   const [passwordMode, setPasswordMode] = useState<'direct' | 'otp'>('direct');
@@ -26,6 +48,132 @@ export default function SettingsScreen() {
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
 
   const userHasPassword = Boolean(user?.hasPassword || user?.password);
+
+  const handleRequestPhoneChange = async () => {
+    const cleanDigits = newPhone.trim().replace(/[^0-9]/g, '');
+    const cleanPhone = cleanDigits.slice(-10);
+    if (!cleanPhone || cleanPhone.length < 10) {
+      setPhoneError('Please enter a valid 10-digit mobile number.');
+      return;
+    }
+    setPhoneError(null);
+    setPhoneSuccess(null);
+    setIsSendingPhoneOtp(true);
+    try {
+      const res = await api.post('/users/request-phone-change', {
+        newPhone: cleanPhone
+      });
+      setIsSendingPhoneOtp(false);
+      setPhoneStep(2);
+      setPhoneSuccess(res.data?.message || `Verification code sent to +91 ${cleanPhone}.`);
+    } catch (err: any) {
+      setIsSendingPhoneOtp(false);
+      setPhoneError(err?.response?.data?.message || err?.message || 'Failed to request phone change.');
+    }
+  };
+
+  const handleVerifyPhoneChange = async () => {
+    const cleanDigits = newPhone.trim().replace(/[^0-9]/g, '');
+    const cleanPhone = cleanDigits.slice(-10);
+    const cleanOtp = phoneOtp.trim();
+    if (!cleanOtp || cleanOtp.length < 4) {
+      setPhoneError('Please enter the 6-digit verification code.');
+      return;
+    }
+    setPhoneError(null);
+    setPhoneSuccess(null);
+    setIsVerifyingPhone(true);
+    try {
+      const res = await api.post('/users/verify-phone-change', {
+        newPhone: cleanPhone,
+        otp: cleanOtp
+      });
+      setIsVerifyingPhone(false);
+      if (user) {
+        setUser({ ...user, phone: cleanPhone });
+      }
+      queryClient.invalidateQueries({ queryKey: ['myProfile'] });
+      queryClient.invalidateQueries({ queryKey: ['coachProfile'] });
+      showThemedModal({
+        variant: 'success',
+        iconName: 'checkmark-circle',
+        title: 'Phone Number Updated',
+        message: res.data?.message || 'Your mobile number has been successfully updated and verified.'
+      });
+      setIsPhoneModalVisible(false);
+      setPhoneStep(1);
+      setNewPhone('');
+      setPhoneOtp('');
+    } catch (err: any) {
+      setIsVerifyingPhone(false);
+      setPhoneError(err?.response?.data?.message || err?.message || 'Failed to verify phone change. Please check the code.');
+    }
+  };
+
+  const handleRequestEmailChange = async () => {
+    const cleanEmail = newEmail.trim().toLowerCase();
+    const isEmailValid = /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w\w+)+$/.test(cleanEmail);
+    if (!cleanEmail || !isEmailValid) {
+      setEmailError('Please enter a valid email address.');
+      return;
+    }
+    setEmailError(null);
+    setEmailSuccess(null);
+    setIsSendingEmailOtp(true);
+    try {
+      const res = await api.post('/users/request-email-change', {
+        newEmail: cleanEmail
+      });
+      setIsSendingEmailOtp(false);
+      setEmailStep(2);
+      setEmailSuccess(res.data?.message || `Verification code sent to ${cleanEmail}.`);
+    } catch (err: any) {
+      setIsSendingEmailOtp(false);
+      setEmailError(err?.response?.data?.message || err?.message || 'Failed to request email change.');
+    }
+  };
+
+  const handleVerifyEmailChange = async () => {
+    const cleanEmail = newEmail.trim().toLowerCase();
+    const cleanOtp = emailOtp.trim();
+    if (!cleanOtp || cleanOtp.length < 4) {
+      setEmailError('Please enter the 6-digit verification code.');
+      return;
+    }
+    setEmailError(null);
+    setEmailSuccess(null);
+    setIsVerifyingEmail(true);
+    try {
+      const payload: any = {
+        newEmail: cleanEmail,
+        otp: cleanOtp
+      };
+      if (emailNewPassword && emailNewPassword.trim().length >= 6) {
+        payload.newPassword = emailNewPassword.trim();
+      }
+      const res = await api.post('/users/verify-email-change', payload);
+      setIsVerifyingEmail(false);
+      if (user) {
+        setUser({ ...user, email: cleanEmail, ...(payload.newPassword ? { hasPassword: true } : {}) });
+      }
+      queryClient.invalidateQueries({ queryKey: ['myProfile'] });
+      queryClient.invalidateQueries({ queryKey: ['coachProfile'] });
+      showThemedModal({
+        variant: 'success',
+        iconName: 'checkmark-circle',
+        title: 'Email Address Updated',
+        message: res.data?.message || 'Your email address has been successfully updated and verified.'
+      });
+      setIsEmailModalVisible(false);
+      setEmailStep(1);
+      setNewEmail('');
+      setEmailOtp('');
+      setEmailNewPassword('');
+    } catch (err: any) {
+      setIsVerifyingEmail(false);
+      setEmailError(err?.response?.data?.message || err?.message || 'Failed to verify email change. Please check the code.');
+    }
+  };
 
   const handleShareApp = async () => {
     try {
@@ -242,6 +390,79 @@ export default function SettingsScreen() {
           Security & Password
         </Typography>
         <View className="bg-white rounded-2xl mb-6 shadow-sm overflow-hidden border border-gray-100">
+          {/* Mobile Number Verification */}
+          <TouchableOpacity 
+            onPress={() => {
+              setIsPhoneModalVisible(true);
+              setPhoneStep(1);
+              setNewPhone(user?.phone || '');
+              setPhoneOtp('');
+              setPhoneError(null);
+              setPhoneSuccess(null);
+            }} 
+            className="flex-row items-center justify-between p-4 border-b border-gray-50"
+            activeOpacity={0.7}
+          >
+            <View className="flex-row items-center flex-1 mr-3">
+              <View className="w-9 h-9 rounded-full bg-blue-50 items-center justify-center mr-3 border border-blue-100">
+                <Ionicons name="call" size={18} color="#3B82F6" />
+              </View>
+              <View className="flex-1">
+                <Typography variant="body1" color="secondary" weight="medium" className="font-outfit-medium">
+                  Mobile Number
+                </Typography>
+                <Typography variant="caption" color="muted" className="font-outfit text-xs mt-0.5">
+                  {user?.phone ? `+91 ${user.phone}` : 'Add verified mobile number'}
+                </Typography>
+              </View>
+            </View>
+            <View className="flex-row items-center">
+              <View className="px-2.5 py-1 rounded-full mr-2 bg-blue-50 border border-blue-200">
+                <Typography variant="caption" weight="bold" className="text-[10px] font-outfit-bold text-blue-700">
+                  {user?.phone ? 'Change' : 'Verify'}
+                </Typography>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color="#9CA3AF" />
+            </View>
+          </TouchableOpacity>
+
+          {/* Email Address Verification */}
+          <TouchableOpacity 
+            onPress={() => {
+              setIsEmailModalVisible(true);
+              setEmailStep(1);
+              setNewEmail(user?.email || '');
+              setEmailOtp('');
+              setEmailNewPassword('');
+              setEmailError(null);
+              setEmailSuccess(null);
+            }} 
+            className="flex-row items-center justify-between p-4 border-b border-gray-50"
+            activeOpacity={0.7}
+          >
+            <View className="flex-row items-center flex-1 mr-3">
+              <View className="w-9 h-9 rounded-full bg-indigo-50 items-center justify-center mr-3 border border-indigo-100">
+                <Ionicons name="mail" size={18} color="#6366F1" />
+              </View>
+              <View className="flex-1">
+                <Typography variant="body1" color="secondary" weight="medium" className="font-outfit-medium">
+                  Email Address
+                </Typography>
+                <Typography variant="caption" color="muted" className="font-outfit text-xs mt-0.5">
+                  {user?.email || 'Add verified email address'}
+                </Typography>
+              </View>
+            </View>
+            <View className="flex-row items-center">
+              <View className="px-2.5 py-1 rounded-full mr-2 bg-indigo-50 border border-indigo-200">
+                <Typography variant="caption" weight="bold" className="text-[10px] font-outfit-bold text-indigo-700">
+                  {user?.email ? 'Change' : 'Verify'}
+                </Typography>
+              </View>
+              <Ionicons name="chevron-forward" size={16} color="#9CA3AF" />
+            </View>
+          </TouchableOpacity>
+
           <TouchableOpacity 
             onPress={() => {
               setIsPasswordModalVisible(true);
@@ -537,15 +758,15 @@ export default function SettingsScreen() {
                       </Typography>
                     </View>
 
-                    <TextInput
-                      label="6-Digit Verification Code"
-                      placeholder="• • • • • •"
-                      value={otpCode}
-                      onChangeText={setOtpCode}
-                      keyboardType="number-pad"
-                      maxLength={6}
-                      className="mb-3"
-                    />
+                    <View className="mb-4">
+                      <Typography variant="body2" weight="medium" className="mb-2 text-text">
+                        6-Digit Verification Code
+                      </Typography>
+                      <OtpInput
+                        value={otpCode}
+                        onChange={setOtpCode}
+                      />
+                    </View>
 
                     <TextInput
                       label="New Password"
@@ -583,6 +804,248 @@ export default function SettingsScreen() {
                     </Typography>
                   </TouchableOpacity>
                 </View>
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
+        </View>
+      </Modal>
+
+      {/* Phone Change Modal */}
+      <Modal
+        visible={isPhoneModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setIsPhoneModalVisible(false)}
+      >
+        <View className="flex-1 justify-end bg-black/60">
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+            <View className="bg-white rounded-t-3xl p-6 shadow-xl max-h-[92%]">
+              <View className="flex-row justify-between items-center mb-4 border-b border-gray-100 pb-3">
+                <View className="flex-row items-center">
+                  <View className="w-9 h-9 rounded-full bg-blue-50 items-center justify-center mr-3 border border-blue-100">
+                    <Ionicons name="call" size={18} color="#3B82F6" />
+                  </View>
+                  <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold text-lg">
+                    Verify Mobile Number
+                  </Typography>
+                </View>
+                <TouchableOpacity onPress={() => setIsPhoneModalVisible(false)} className="p-1">
+                  <Ionicons name="close" size={24} color="#0F2C59" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                <View className="bg-blue-50/70 border border-blue-100 rounded-2xl p-3.5 mb-4">
+                  <Typography variant="caption" className="font-outfit text-blue-950 leading-5">
+                    {phoneStep === 1 
+                      ? 'Enter your new 10-digit mobile number. We will send a verification OTP to verify ownership.'
+                      : `Enter the 6-digit OTP code sent to +91 ${newPhone.trim().replace(/[^0-9]/g, '').slice(-10)}.`}
+                  </Typography>
+                </View>
+
+                {phoneError && (
+                  <View className="mb-4 bg-red-50 border border-red-200 rounded-xl p-3 flex-row items-center">
+                    <Ionicons name="alert-circle" size={18} color="#EF4444" className="mr-2" />
+                    <Typography variant="caption" className="text-red-700 font-outfit flex-1">{phoneError}</Typography>
+                  </View>
+                )}
+
+                {phoneSuccess && (
+                  <View className="mb-4 bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex-row items-center">
+                    <Ionicons name="checkmark-circle" size={18} color="#10B981" className="mr-2" />
+                    <Typography variant="caption" className="text-emerald-700 font-outfit flex-1">{phoneSuccess}</Typography>
+                  </View>
+                )}
+
+                {phoneStep === 1 ? (
+                  <View>
+                    <TextInput
+                      label="New Mobile Number"
+                      placeholder="10-digit mobile number"
+                      value={newPhone}
+                      onChangeText={setNewPhone}
+                      keyboardType="phone-pad"
+                      maxLength={10}
+                      className="mb-4"
+                    />
+
+                    <Button
+                      title="Send Verification Code"
+                      isLoading={isSendingPhoneOtp}
+                      onPress={handleRequestPhoneChange}
+                      className="w-full"
+                    />
+                  </View>
+                ) : (
+                  <View>
+                    <View className="mb-4">
+                      <Typography variant="body2" weight="medium" className="mb-2 text-text">
+                        6-Digit Verification Code
+                      </Typography>
+                      <OtpInput
+                        value={phoneOtp}
+                        onChange={setPhoneOtp}
+                        onComplete={handleVerifyPhoneChange}
+                        autoFocus
+                      />
+                    </View>
+
+                    <Button
+                      title="Verify & Update Number"
+                      isLoading={isVerifyingPhone}
+                      onPress={handleVerifyPhoneChange}
+                      className="w-full"
+                    />
+
+                    <View className="flex-row items-center justify-between mt-3 px-1">
+                      <TouchableOpacity onPress={() => setPhoneStep(1)}>
+                        <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-xs">
+                          Edit Number
+                        </Typography>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={handleRequestPhoneChange} disabled={isSendingPhoneOtp}>
+                        <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-xs">
+                          {isSendingPhoneOtp ? 'Sending...' : 'Resend Code'}
+                        </Typography>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  onPress={() => setIsPhoneModalVisible(false)}
+                  className="py-2.5 items-center mt-3"
+                >
+                  <Typography variant="caption" color="muted" weight="bold" className="font-outfit-bold text-xs">
+                    Cancel
+                  </Typography>
+                </TouchableOpacity>
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
+        </View>
+      </Modal>
+
+      {/* Email Change Modal */}
+      <Modal
+        visible={isEmailModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setIsEmailModalVisible(false)}
+      >
+        <View className="flex-1 justify-end bg-black/60">
+          <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+            <View className="bg-white rounded-t-3xl p-6 shadow-xl max-h-[92%]">
+              <View className="flex-row justify-between items-center mb-4 border-b border-gray-100 pb-3">
+                <View className="flex-row items-center">
+                  <View className="w-9 h-9 rounded-full bg-indigo-50 items-center justify-center mr-3 border border-indigo-100">
+                    <Ionicons name="mail" size={18} color="#6366F1" />
+                  </View>
+                  <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold text-lg">
+                    Verify Email Address
+                  </Typography>
+                </View>
+                <TouchableOpacity onPress={() => setIsEmailModalVisible(false)} className="p-1">
+                  <Ionicons name="close" size={24} color="#0F2C59" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                <View className="bg-indigo-50/70 border border-indigo-100 rounded-2xl p-3.5 mb-4">
+                  <Typography variant="caption" className="font-outfit text-indigo-950 leading-5">
+                    {emailStep === 1 
+                      ? 'Enter your new email address. We will send a verification code to confirm.'
+                      : `Enter the verification code sent to ${newEmail.trim().toLowerCase()}.`}
+                  </Typography>
+                </View>
+
+                {emailError && (
+                  <View className="mb-4 bg-red-50 border border-red-200 rounded-xl p-3 flex-row items-center">
+                    <Ionicons name="alert-circle" size={18} color="#EF4444" className="mr-2" />
+                    <Typography variant="caption" className="text-red-700 font-outfit flex-1">{emailError}</Typography>
+                  </View>
+                )}
+
+                {emailSuccess && (
+                  <View className="mb-4 bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex-row items-center">
+                    <Ionicons name="checkmark-circle" size={18} color="#10B981" className="mr-2" />
+                    <Typography variant="caption" className="text-emerald-700 font-outfit flex-1">{emailSuccess}</Typography>
+                  </View>
+                )}
+
+                {emailStep === 1 ? (
+                  <View>
+                    <TextInput
+                      label="New Email Address"
+                      placeholder="e.g. name@example.com"
+                      value={newEmail}
+                      onChangeText={setNewEmail}
+                      keyboardType="email-address"
+                      autoCapitalize="none"
+                      className="mb-4"
+                    />
+
+                    <Button
+                      title="Send Verification Code"
+                      isLoading={isSendingEmailOtp}
+                      onPress={handleRequestEmailChange}
+                      className="w-full"
+                    />
+                  </View>
+                ) : (
+                  <View>
+                    <View className="mb-4">
+                      <Typography variant="body2" weight="medium" className="mb-2 text-text">
+                        Verification Code
+                      </Typography>
+                      <OtpInput
+                        value={emailOtp}
+                        onChange={setEmailOtp}
+                        autoFocus
+                      />
+                    </View>
+
+                    {!userHasPassword && (
+                      <TextInput
+                        label="Account Password (Optional)"
+                        placeholder="Set password for your email (min 6 chars)"
+                        value={emailNewPassword}
+                        onChangeText={setEmailNewPassword}
+                        isPassword
+                        className="mb-4"
+                      />
+                    )}
+
+                    <Button
+                      title="Verify & Update Email"
+                      isLoading={isVerifyingEmail}
+                      onPress={handleVerifyEmailChange}
+                      className="w-full mt-1"
+                    />
+
+                    <View className="flex-row items-center justify-between mt-3 px-1">
+                      <TouchableOpacity onPress={() => setEmailStep(1)}>
+                        <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-xs">
+                          Edit Email
+                        </Typography>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={handleRequestEmailChange} disabled={isSendingEmailOtp}>
+                        <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-xs">
+                          {isSendingEmailOtp ? 'Sending...' : 'Resend Code'}
+                        </Typography>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  onPress={() => setIsEmailModalVisible(false)}
+                  className="py-2.5 items-center mt-3"
+                >
+                  <Typography variant="caption" color="muted" weight="bold" className="font-outfit-bold text-xs">
+                    Cancel
+                  </Typography>
+                </TouchableOpacity>
               </ScrollView>
             </View>
           </KeyboardAvoidingView>

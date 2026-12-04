@@ -39,6 +39,9 @@ api.interceptors.request.use(
     }
 
     if (config.data instanceof FormData) {
+      if (typeof (config.headers as any)?.delete === 'function') {
+        (config.headers as any).delete('Content-Type');
+      }
       delete config.headers['Content-Type'];
     }
     return config;
@@ -75,6 +78,32 @@ api.interceptors.response.use(
       hadAuthHeader
     ) {
       if (originalRequest) originalRequest._retry = true;
+
+      const refreshToken = useAuthStore.getState().refreshToken;
+      if (refreshToken) {
+        try {
+          const refreshRes = await axios.post(`${BASE_URL}/auth/refresh-token`, {
+            refreshToken
+          });
+          const newToken = 
+            refreshRes.data?.token || 
+            refreshRes.data?.accessToken || 
+            refreshRes.data?.access_token || 
+            refreshRes.data?.data?.token || 
+            refreshRes.data?.data?.accessToken;
+
+          if (newToken) {
+            // Replace only the access token with the returned token. Keep the original refresh token.
+            useAuthStore.getState().setToken(newToken);
+            const cleanToken = newToken.trim().startsWith('Bearer ') ? newToken.trim() : `Bearer ${newToken.trim()}`;
+            originalRequest.headers.Authorization = cleanToken;
+            return api(originalRequest);
+          }
+        } catch (refreshErr: any) {
+          console.warn('[API Interceptor] Token refresh failed:', refreshErr?.response?.status || refreshErr.message);
+        }
+      }
+
       const currentToken = useAuthStore.getState().token;
       if (currentToken) {
         console.warn(`[API Interceptor] 401 Unauthorized on protected endpoint: ${url}. Logging out session.`);

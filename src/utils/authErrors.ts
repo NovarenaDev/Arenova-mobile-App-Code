@@ -8,6 +8,7 @@ export interface AuthErrorInfo {
   friendlyMessage: string;
   isRateLimit: boolean;
   isUnregistered: boolean;
+  isDeletedOrInactive: boolean;
   isAlreadyExists: boolean;
   isTimeout: boolean;
   isInvalidOtp: boolean;
@@ -20,8 +21,8 @@ export function parseAuthError(err: any, role: string = 'individual', action: 'l
   if (err && typeof err === 'object') {
     if (err.response?.data) {
       const data = err.response.data;
-      rawMessage = typeof data.message === 'string' 
-        ? data.message 
+      rawMessage = typeof data.message === 'string'
+        ? data.message
         : (Array.isArray(data.message) ? data.message[0] : (data.error || ''));
     }
     if (!rawMessage) {
@@ -34,12 +35,23 @@ export function parseAuthError(err: any, role: string = 'individual', action: 'l
   const lower = (rawMessage || '').toLowerCase();
   const code = (err?.code || '').toLowerCase();
 
-  const isRateLimit = status === 429 || 
-    lower.includes('too many') || 
-    lower.includes('rate limit') || 
-    lower.includes('too-many-requests') || 
+  const isRateLimit = status === 429 ||
+    lower.includes('too many') ||
+    lower.includes('rate limit') ||
+    lower.includes('too-many-requests') ||
     lower.includes('over_sms') ||
     lower.includes('slow down');
+
+  const isDeletedOrInactive =
+    lower.includes('deleted') ||
+    lower.includes('deactivated') ||
+    lower.includes('disabled') ||
+    lower.includes('inactive') ||
+    lower.includes('suspended') ||
+    lower.includes('account closed') ||
+    lower.includes('account deleted') ||
+    lower.includes('user deleted') ||
+    lower.includes('coach deleted');
 
   const isUnregistered = status === 404 ||
     lower.includes('not found') ||
@@ -49,7 +61,11 @@ export function parseAuthError(err: any, role: string = 'individual', action: 'l
     lower.includes('user does not exist') ||
     lower.includes('coach not found') ||
     lower.includes('no coach found') ||
-    lower.includes('no user found');
+    lower.includes('no user found') ||
+    lower.includes('unregistered') ||
+    lower.includes('not_registered') ||
+    lower.includes('user_not_found') ||
+    lower.includes('not_found');
 
   const isAlreadyExists = status === 409 ||
     lower.includes('already exists') ||
@@ -74,6 +90,10 @@ export function parseAuthError(err: any, role: string = 'individual', action: 'l
 
   if (isRateLimit) {
     friendlyMessage = 'For your security, verification code requests are temporarily paused after multiple attempts. Please wait 1 to 2 minutes before requesting another code.';
+  } else if (isDeletedOrInactive) {
+    friendlyMessage = role === 'coach'
+      ? 'This coach account has been deactivated or deleted by an administrator. Please contact Arenova support or register a new coach account.'
+      : 'This account has been deactivated or deleted. Please contact support or register a new account.';
   } else if (isUnregistered && action !== 'register') {
     friendlyMessage = role === 'coach'
       ? 'No coach account was found for this mobile number. Please register your coach account to get started.'
@@ -111,6 +131,7 @@ export function parseAuthError(err: any, role: string = 'individual', action: 'l
     friendlyMessage,
     isRateLimit,
     isUnregistered,
+    isDeletedOrInactive,
     isAlreadyExists,
     isTimeout,
     isInvalidOtp,

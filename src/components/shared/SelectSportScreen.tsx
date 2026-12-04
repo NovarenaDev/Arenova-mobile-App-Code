@@ -49,7 +49,7 @@ export default function SelectSportScreen() {
     ? rawSports.map((s: any, idx: number) => ({
         id: s._id || s.id || idx.toString(),
         name: s.name || s.title || s,
-        imageUrl: s.imageUrl || s.image || getTournamentBanner({ sport: s.name || s.title || s })
+        imageUrl: getTournamentBanner(typeof s === 'object' ? s : { sport: s })
       }))
     : fallbackSports.map(s => ({
         ...s,

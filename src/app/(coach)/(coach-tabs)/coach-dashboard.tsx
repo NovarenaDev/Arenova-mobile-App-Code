@@ -559,7 +559,37 @@ export default function CoachDashboard() {
   return (
     <View className="flex-1 bg-[#EEF3F9]">
       <View className="z-10">
-        <View className="bg-secondary pt-14 pb-14 rounded-b-3xl px-6 shadow-sm relative overflow-hidden">
+        <View
+          className="pt-14 pb-14 rounded-b-[28px] px-6 shadow-md relative overflow-hidden"
+          style={{ backgroundColor: '#0B1E3D' }}
+        >
+          {/* Subtle Navy-to-Orange Glow Texture */}
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              top: -40,
+              right: -50,
+              width: 240,
+              height: 240,
+              borderRadius: 120,
+              backgroundColor: 'rgba(255, 107, 0, 0.20)',
+            }}
+          />
+          <View
+            pointerEvents="none"
+            style={{
+              position: 'absolute',
+              bottom: -60,
+              right: -10,
+              width: 200,
+              height: 200,
+              borderRadius: 100,
+              backgroundColor: 'rgba(255, 81, 0, 0.14)',
+            }}
+          />
+
+          {/* Top Bar: Location Pill + Action Icons */}
           <View className="flex-row items-center justify-between mb-4">
             <TouchableOpacity 
               onPress={() => router.push('/locations')}
@@ -567,7 +597,7 @@ export default function CoachDashboard() {
               activeOpacity={0.8}
             >
               <Ionicons name="location-sharp" size={14} color="#FF5100" />
-              <Typography variant="caption" color="secondary" weight="semibold" className="ml-1 mr-1 max-w-[120px] font-outfit-semibold text-[11px]" numberOfLines={1}>
+              <Typography variant="caption" color="secondary" weight="semibold" className="ml-1 mr-1 max-w-[140px] font-outfit-semibold text-[11px]" numberOfLines={1}>
                 {activeLocation ? activeLocation.name : "Select Location"}
               </Typography>
               <Ionicons name="chevron-down" size={10} color="#0F2C59" />
@@ -575,97 +605,304 @@ export default function CoachDashboard() {
 
             <View className="flex-row items-center">
               <TouchableOpacity className="p-1 mr-3" onPress={() => router.push('/(coach)/wallet' as any)}>
-                <Ionicons name="wallet-outline" size={24} color="white" />
+                <Ionicons name="wallet-outline" size={24} color="#FFFFFF" />
               </TouchableOpacity>
               <TouchableOpacity className="relative p-1 mr-3" onPress={() => router.push('/notifications')}>
-                <Ionicons name="notifications-outline" size={24} color="white" />
+                <Ionicons name="notifications-outline" size={24} color="#FFFFFF" />
                 {unreadCount > 0 && (
-                  <View className="absolute top-0 right-0 w-2.5 h-2.5 bg-primary rounded-full border border-secondary" />
+                  <View className="absolute top-0 right-0 w-2.5 h-2.5 bg-[#FF6B00] rounded-full border border-[#0B1E3D]" />
                 )}
               </TouchableOpacity>
               <TouchableOpacity className="p-1" onPress={() => router.push('/settings')}>
-                <Ionicons name="settings-outline" size={24} color="white" />
+                <Ionicons name="settings-outline" size={24} color="#FFFFFF" />
               </TouchableOpacity>
             </View>
           </View>
 
-          <Typography variant="h1" color="white" weight="bold" className="font-outfit-bold text-2xl mb-1">
-            Welcome back, {user?.name || 'Coach'}!
-          </Typography>
-          <Typography variant="body2" color="white" className="opacity-80 font-outfit text-xs leading-4">
+          {/* Welcome Greeting with Orange Underline Accent */}
+          <View className="flex-row flex-wrap items-baseline mb-1">
+            <Typography variant="h1" color="white" weight="bold" className="font-outfit-bold text-[23px] leading-7">
+              Welcome back,{' '}
+            </Typography>
+            <View className="relative">
+              <Typography variant="h1" color="white" weight="bold" className="font-outfit-bold text-[23px] leading-7">
+                {user?.name || 'Coach'}!
+              </Typography>
+              <View
+                style={{
+                  height: 3,
+                  backgroundColor: '#FF6B00',
+                  borderRadius: 4,
+                  marginTop: 1,
+                }}
+              />
+            </View>
+          </View>
+          <Typography variant="body2" color="white" className="opacity-85 font-outfit text-[12px] leading-4 mt-1">
             Manage your sessions, track student attendance, and grow your earnings.
           </Typography>
         </View>
 
-        <View className="px-6 -mt-8 mb-4 flex-row justify-between gap-3">
+        {/* 3 Overlapping Stat Cards */}
+        <View className="px-5 -mt-9 mb-4 flex-row justify-between gap-2.5">
+          {/* Total Earnings (Green) */}
           <TouchableOpacity 
             onPress={() => openMetricsModal('earnings')}
-            className="flex-1 py-3 px-1 rounded-xl bg-[#4B9C73] justify-center items-center"
-            activeOpacity={0.8}
+            className="flex-1 py-3.5 px-2 rounded-[18px] justify-center items-center overflow-hidden relative"
+            activeOpacity={0.85}
             style={{
+              backgroundColor: '#0C874D',
               shadowColor: '#000000',
-              shadowOffset: { width: 0, height: 3 },
-              shadowOpacity: 0.2,
-              shadowRadius: 5,
-              elevation: 4
+              shadowOffset: { width: 0, height: 4 },
+              shadowOpacity: 0.18,
+              shadowRadius: 6,
+              elevation: 5
             }}
           >
-            <Typography variant="subtitle1" color="white" weight="bold" className="mb-0.5">
-              ₹{totalEarnings}
+            {/* Subtle upward chart/wave texture */}
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                bottom: -14,
+                right: -12,
+                width: 72,
+                height: 44,
+                borderRadius: 24,
+                backgroundColor: 'rgba(255, 255, 255, 0.12)',
+                transform: [{ rotate: '-18deg' }],
+              }}
+            />
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                bottom: -18,
+                left: -10,
+                width: 60,
+                height: 30,
+                borderRadius: 20,
+                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                transform: [{ rotate: '-8deg' }],
+              }}
+            />
+            <Ionicons name="wallet-outline" size={22} color="#FFFFFF" />
+            <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold text-[19px] leading-6 mt-1.5" numberOfLines={1} adjustsFontSizeToFit>
+              ₹{Number(totalEarnings || 0).toLocaleString('en-IN')}
             </Typography>
-            <Typography variant="caption" color="white" className="text-center opacity-90 text-[10px]">Total{'\n'}Earnings</Typography>
+            <Typography variant="caption" color="white" className="text-center opacity-95 text-[11px] leading-3.5 font-outfit-medium mt-0.5">
+              Total{'\n'}Earnings
+            </Typography>
           </TouchableOpacity>
           
+          {/* Sessions This Week (Blue) */}
           <TouchableOpacity 
             onPress={() => openMetricsModal('sessions')}
-            className="flex-1 py-3 px-1 rounded-xl bg-[#4A90E2] justify-center items-center"
-            activeOpacity={0.8}
+            className="flex-1 py-3.5 px-2 rounded-[18px] justify-center items-center overflow-hidden relative"
+            activeOpacity={0.85}
             style={{
+              backgroundColor: '#1672E8',
               shadowColor: '#000000',
-              shadowOffset: { width: 0, height: 3 },
-              shadowOpacity: 0.2,
-              shadowRadius: 5,
-              elevation: 4
+              shadowOffset: { width: 0, height: 4 },
+              shadowOpacity: 0.18,
+              shadowRadius: 6,
+              elevation: 5
             }}
           >
-            <Typography variant="subtitle1" color="white" weight="bold" className="mb-0.5">
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: -18,
+                right: -18,
+                width: 68,
+                height: 68,
+                borderRadius: 34,
+                backgroundColor: 'rgba(255, 255, 255, 0.10)',
+              }}
+            />
+            <Ionicons name="calendar-outline" size={22} color="#FFFFFF" />
+            <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold text-[19px] leading-6 mt-1.5" numberOfLines={1}>
               {metrics?.weeklySessionsCompleted ?? 0}/{metrics?.weeklySessionsTotal ?? 0}
             </Typography>
-            <Typography variant="caption" color="white" className="text-center opacity-90 text-[10px]">Sessions{'\n'}This Week</Typography>
+            <Typography variant="caption" color="white" className="text-center opacity-95 text-[11px] leading-3.5 font-outfit-medium mt-0.5">
+              Sessions{'\n'}This Week
+            </Typography>
           </TouchableOpacity>
           
+          {/* Avg Rating (Orange) */}
           <TouchableOpacity 
             onPress={() => openMetricsModal('rating')}
-            className="flex-1 py-3 px-1 rounded-xl bg-[#F58220] justify-center items-center"
-            activeOpacity={0.8}
+            className="flex-1 py-3.5 px-2 rounded-[18px] justify-center items-center overflow-hidden relative"
+            activeOpacity={0.85}
             style={{
+              backgroundColor: '#FF6B00',
               shadowColor: '#000000',
-              shadowOffset: { width: 0, height: 3 },
-              shadowOpacity: 0.2,
-              shadowRadius: 5,
-              elevation: 4
+              shadowOffset: { width: 0, height: 4 },
+              shadowOpacity: 0.18,
+              shadowRadius: 6,
+              elevation: 5
             }}
           >
-            <Typography variant="subtitle1" color="white" weight="bold" className="mb-0.5">
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: -18,
+                right: -18,
+                width: 68,
+                height: 68,
+                borderRadius: 34,
+                backgroundColor: 'rgba(255, 255, 255, 0.12)',
+              }}
+            />
+            <Ionicons name="star-outline" size={22} color="#FFFFFF" />
+            <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold text-[19px] leading-6 mt-1.5">
               {avgRating > 0 ? avgRating.toFixed(1) : '0.0'}
             </Typography>
-            <View className="flex-row mb-0.5">
-              {[1,2,3,4,5].map(i => (
-                <Ionicons 
-                  key={i} 
-                  name="star" 
-                  size={8} 
-                  color={i <= Math.round(avgRating) ? "#FFD700" : "#D1D5DB"} 
-                  className="mx-[1px]" 
-                />
-              ))}
-            </View>
-            <Typography variant="caption" color="white" className="text-center opacity-90 text-[10px]">Avg Rating</Typography>
+            <Typography variant="caption" color="white" className="text-center opacity-95 text-[11px] leading-3.5 font-outfit-medium mt-0.5">
+              Avg Rating
+            </Typography>
+            {(metrics?.totalRatings ?? 0) > 0 && (
+              <Typography variant="caption" color="white" className="text-center opacity-85 text-[9px] leading-3 font-outfit mt-0.5">
+                ({metrics.totalRatings} Reviews)
+              </Typography>
+            )}
           </TouchableOpacity>
         </View>
       </View>
 
       <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false} scrollEventThrottle={16} decelerationRate="normal" className="flex-1 pt-2" contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 40, 60) }}>
+        {/* My Venues Section */}
+        <View className="mb-6 mx-5">
+          <View className="flex-row justify-between items-center mb-3">
+            <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold text-[18px]">
+              My Venues
+            </Typography>
+            <TouchableOpacity
+              onPress={() => router.push('/locations')}
+              className="flex-row items-center"
+            >
+              <Typography variant="body2" weight="semibold" className="font-outfit-semibold text-[13px] mr-1" style={{ color: '#FF5100' }}>
+                See All
+              </Typography>
+              <Ionicons name="arrow-forward" size={14} color="#FF5100" />
+            </TouchableOpacity>
+          </View>
+
+          <TouchableOpacity
+            onPress={() => router.push('/locations')}
+            activeOpacity={0.88}
+            className="bg-white rounded-[22px] p-3.5 shadow-sm border border-gray-100"
+          >
+            <View className="flex-row items-center">
+              {/* Venue Court Thumbnail */}
+              <View
+                className="w-[104px] h-[76px] rounded-2xl overflow-hidden mr-3.5 items-center justify-center relative"
+                style={{ backgroundColor: '#0A2E2B' }}
+              >
+                <View
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    backgroundColor: 'rgba(16, 185, 129, 0.22)',
+                  }}
+                />
+                <View
+                  style={{
+                    width: '78%',
+                    height: '62%',
+                    borderWidth: 1.5,
+                    borderColor: 'rgba(255, 255, 255, 0.45)',
+                    borderRadius: 4,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 1.5,
+                      height: '100%',
+                      backgroundColor: 'rgba(255, 255, 255, 0.4)',
+                    }}
+                  />
+                </View>
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: 6,
+                    right: 7,
+                    width: 18,
+                    height: 18,
+                    borderRadius: 6,
+                    backgroundColor: 'rgba(255, 107, 0, 0.85)',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Ionicons name="location" size={10} color="#FFFFFF" />
+                </View>
+              </View>
+
+              {/* Venue Info */}
+              <View className="flex-1 mr-2">
+                <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold text-[15px]" numberOfLines={1}>
+                  {activeLocation ? activeLocation.name : 'Select Your Venue'}
+                </Typography>
+                <View className="flex-row items-center mt-0.5">
+                  <Ionicons name="location-sharp" size={13} color="#FF5100" />
+                  <Typography variant="caption" color="muted" className="font-outfit text-[12px] ml-1 flex-1" numberOfLines={1}>
+                    {activeLocation ? (activeLocation.city || activeLocation.address || 'Hyderabad') : 'Tap to set your coaching location'}
+                  </Typography>
+                </View>
+                <View className="bg-[#0C874D] rounded-full px-3 py-1 self-start mt-2">
+                  <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[10px]">
+                    {activeLocation ? 'Active Venue' : 'Set Active'}
+                  </Typography>
+                </View>
+              </View>
+
+              <Ionicons name="chevron-forward" size={18} color="#0F2C59" />
+            </View>
+
+            <View className="border-t border-gray-100 mt-3 pt-2.5 flex-row items-center">
+              <View className="flex-1 flex-row items-center justify-center border-r border-gray-200 pr-2">
+                <Ionicons name="tennisball-outline" size={14} color="#0F2C59" />
+                <Typography variant="caption" color="secondary" weight="medium" className="font-outfit-medium text-[11px] ml-1.5" numberOfLines={1}>
+                  {user?.sports?.[0] ? `${user.sports[0]} Courts` : 'Badminton Courts'}
+                </Typography>
+              </View>
+              <View className="flex-1 flex-row items-center justify-center pl-2">
+                <Ionicons name="fitness-outline" size={14} color="#0F2C59" />
+                <Typography variant="caption" color="secondary" weight="medium" className="font-outfit-medium text-[11px] ml-1.5" numberOfLines={1}>
+                  {user?.sports?.[1] ? `${user.sports[1]} Courts` : 'All Facilities'}
+                </Typography>
+              </View>
+            </View>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => router.push('/locations')}
+            activeOpacity={0.85}
+            className="bg-white rounded-[20px] p-3.5 mt-3 shadow-sm border border-gray-100 flex-row items-center justify-between"
+          >
+            <View className="flex-row items-center flex-1 mr-2">
+              <View className="w-11 h-11 rounded-2xl bg-[#FFF0E6] items-center justify-center mr-3">
+                <Ionicons name="add" size={22} color="#FF5100" />
+              </View>
+              <View className="flex-1">
+                <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px]">
+                  Add / Associate Venue
+                </Typography>
+                <Typography variant="caption" color="muted" className="font-outfit text-[11px] mt-0.5">
+                  Connect with another sports venue
+                </Typography>
+              </View>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#0F2C59" />
+          </TouchableOpacity>
+        </View>
+
         {banners.length > 0 && (
           <View className="mb-6 mx-6 relative">
             <ScrollView 
@@ -744,30 +981,143 @@ export default function CoachDashboard() {
           </View>
         )}
 
+        {/* Play with the Arenova Community Card */}
+        <View className="mb-6 mx-5">
+          <View
+            className="rounded-[22px] overflow-hidden p-5 relative shadow-md"
+            style={{ backgroundColor: '#0B2240' }}
+          >
+            {/* Subtle Blue & Orange Glow Accents */}
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: -25,
+                right: -25,
+                width: 150,
+                height: 150,
+                borderRadius: 75,
+                backgroundColor: 'rgba(59, 130, 246, 0.18)',
+              }}
+            />
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                top: 12,
+                right: 22,
+                width: 68,
+                height: 68,
+                borderRadius: 34,
+                backgroundColor: 'rgba(255, 255, 255, 0.08)',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Ionicons name="tennisball" size={34} color="#FACC15" />
+            </View>
+            <View
+              pointerEvents="none"
+              style={{
+                position: 'absolute',
+                bottom: -18,
+                left: -18,
+                width: 100,
+                height: 50,
+                borderRadius: 25,
+                backgroundColor: 'rgba(255, 107, 0, 0.25)',
+                transform: [{ rotate: '15deg' }],
+              }}
+            />
+
+            <View className="pr-20 mb-4 z-10">
+              <Typography variant="h2" color="white" weight="bold" className="font-outfit-bold text-[19px] leading-6">
+                Play with the
+              </Typography>
+              <Typography variant="h2" color="white" weight="bold" className="font-outfit-bold text-[19px] leading-6">
+                Arenova Community
+              </Typography>
+              <Typography variant="caption" color="white" className="font-outfit text-[12px] text-white/80 mt-1.5 leading-4">
+                Host a game or find players near you.
+              </Typography>
+            </View>
+
+            <View className="flex-row gap-2.5 z-10">
+              <TouchableOpacity
+                onPress={() => router.push('/(coach)/community' as any)}
+                activeOpacity={0.85}
+                className="flex-1 bg-[#FFF0E6] rounded-2xl p-3 flex-row items-center"
+              >
+                <View className="w-9 h-9 rounded-full bg-[#FF5100] items-center justify-center mr-2.5">
+                  <Ionicons name="add" size={20} color="#FFFFFF" />
+                </View>
+                <View className="flex-1">
+                  <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[12px]" numberOfLines={1}>
+                    Host a Game
+                  </Typography>
+                  <Typography variant="caption" color="muted" className="font-outfit text-[9px] leading-3 mt-0.5" numberOfLines={1}>
+                    Create and invite players
+                  </Typography>
+                </View>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                onPress={() => router.push('/(coach)/community' as any)}
+                activeOpacity={0.85}
+                className="flex-1 bg-[#F0F7FF] rounded-2xl p-3 flex-row items-center"
+              >
+                <View className="w-9 h-9 rounded-full bg-blue-100 items-center justify-center mr-2.5">
+                  <Ionicons name="people" size={18} color="#1672E8" />
+                </View>
+                <View className="flex-1">
+                  <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[12px]" numberOfLines={1}>
+                    Find a Game
+                  </Typography>
+                  <Typography variant="caption" color="muted" className="font-outfit text-[9px] leading-3 mt-0.5" numberOfLines={1}>
+                    Join games near you
+                  </Typography>
+                </View>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+
         <View className="pb-6">
-          <View className="flex-row justify-between items-center mb-4 px-6">
+          <View className="flex-row justify-between items-center mb-3.5 px-5">
             <View className="flex-row items-center">
-              <Typography variant="h3" color="secondary" weight="bold">
+              <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold text-[18px]">
                 Upcoming Sessions
               </Typography>
-              <View className="bg-orange-500 px-2.5 py-0.5 rounded-full ml-2">
-                <Typography variant="caption" color="white" weight="bold" className="text-[10px]">
+              <View className="bg-[#FF5100] px-2.5 py-0.5 rounded-full ml-2">
+                <Typography variant="caption" color="white" weight="bold" className="text-[11px] font-outfit-bold">
                   {upcomingSessionsList.length}
                 </Typography>
               </View>
             </View>
             <TouchableOpacity className="flex-row items-center" onPress={() => router.push({ pathname: '/(coach)/(coach-tabs)/activity', params: { tab: 'upcoming' } })}>
-              <Typography variant="body2" color="secondary" weight="semibold">
+              <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px] mr-0.5">
                 See All
               </Typography>
-              <Ionicons name="chevron-forward" size={16} color="#0F2C59" />
+              <Ionicons name="chevron-forward" size={15} color="#0F2C59" />
             </TouchableOpacity>
           </View>
 
           {upcomingSessionsList.length === 0 ? (
-            <View className="mx-6 bg-white rounded-3xl p-6 items-center justify-center border border-gray-100 shadow-sm">
-              <Ionicons name="calendar-outline" size={36} color="#9CA3AF" className="mb-2" />
-              <Typography variant="body2" color="muted" align="center">No upcoming sessions scheduled.</Typography>
+            <View className="mx-5 bg-white rounded-[22px] py-6 px-5 items-center justify-center border border-gray-100 shadow-sm">
+              <Ionicons name="calendar-outline" size={34} color="#64748B" className="mb-2" />
+              <Typography variant="body2" color="muted" align="center" className="font-outfit-medium text-[#334155] text-[13px] mb-3.5">
+                No upcoming sessions scheduled.
+              </Typography>
+              <TouchableOpacity
+                onPress={() => router.push('/(coach)/(coach-tabs)/schedule')}
+                activeOpacity={0.8}
+                className="border border-[#FF5100] rounded-full px-5 py-2 flex-row items-center"
+              >
+                <Ionicons name="add" size={16} color="#FF5100" />
+                <Typography variant="caption" weight="bold" className="font-outfit-bold text-[12px] ml-1" style={{ color: '#FF5100' }}>
+                  Create Session
+                </Typography>
+              </TouchableOpacity>
             </View>
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingLeft: 24, paddingRight: 8 }}>
@@ -954,9 +1304,9 @@ export default function CoachDashboard() {
         </View>
 
         <View className="pb-6">
-          <View className="flex-row justify-between items-center mb-4 px-6">
+          <View className="flex-row justify-between items-center mb-3.5 px-5">
             <View className="flex-row items-center">
-              <Typography variant="h3" color="secondary" weight="bold">
+              <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold text-[18px]">
                 Current Sessions
               </Typography>
               {currentSessionsList.length > 0 && (
@@ -964,17 +1314,19 @@ export default function CoachDashboard() {
               )}
             </View>
             <TouchableOpacity className="flex-row items-center" onPress={() => router.push({ pathname: '/(coach)/(coach-tabs)/activity', params: { tab: 'current' } })}>
-              <Typography variant="body2" color="secondary" weight="semibold">
+              <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px] mr-0.5">
                 See All
               </Typography>
-              <Ionicons name="chevron-forward" size={16} color="#0F2C59" />
+              <Ionicons name="chevron-forward" size={15} color="#0F2C59" />
             </TouchableOpacity>
           </View>
 
           {currentSessionsList.length === 0 ? (
-            <View className="mx-6 bg-white rounded-3xl p-6 items-center justify-center border border-gray-100 shadow-sm">
-              <Ionicons name="play-circle-outline" size={36} color="#9CA3AF" className="mb-2" />
-              <Typography variant="body2" color="muted" align="center">No active sessions running right now.</Typography>
+            <View className="mx-5 bg-white rounded-[22px] py-6 px-5 items-center justify-center border border-gray-100 shadow-sm">
+              <Ionicons name="play-circle-outline" size={34} color="#64748B" className="mb-2" />
+              <Typography variant="body2" color="muted" align="center" className="font-outfit-medium text-[#334155] text-[13px]">
+                No active sessions running right now.
+              </Typography>
             </View>
           ) : (
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingLeft: 24, paddingRight: 8 }}>

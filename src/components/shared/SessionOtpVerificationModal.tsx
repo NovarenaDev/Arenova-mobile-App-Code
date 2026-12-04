@@ -16,12 +16,15 @@ import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
 import { api } from '@/services/api';
 import { markSessionAsLocallyStarted } from '@/utils/sessionFormatter';
+import { getQuickLocationCoordinates } from '@/utils/communityHelpers';
+import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
 
 export interface SessionOtpModalProps {
   visible: boolean;
   onClose: () => void;
   session?: {
     id?: string;
+    bookingId?: string;
     title?: string;
     sport?: string;
     date?: string;
@@ -78,15 +81,42 @@ export function SessionOtpVerificationModal({ visible, onClose, session, onSucce
     setIsVerifying(true);
 
     try {
-      // 1. Try official attendance verification endpoint
+      let coords: { latitude: number; longitude: number } | null = null;
       try {
-        await api.put(`/coach-app/sessions/${sessionId}/attendance`, { otp: trimmedOtp });
-      } catch (errAtt: any) {
-        if (errAtt?.response?.status === 404) {
-          // Fallback to /start endpoint
-          await api.put(`/coach-app/sessions/${sessionId}/start`, { otp: trimmedOtp });
+        coords = await getQuickLocationCoordinates();
+      } catch (gpsErr: any) {
+        setIsVerifying(false);
+        setErrorMsg(gpsErr?.message || 'Fresh GPS location is required to verify attendance at the venue. Please enable location services and try again.');
+        return;
+      }
+
+      if (!coords || !coords.latitude || !coords.longitude || (coords.latitude === 0 && coords.longitude === 0)) {
+        setIsVerifying(false);
+        setErrorMsg('Unable to get a valid GPS fix. Please enable precise location and retry.');
+        return;
+      }
+
+      // 1. Try standard attendance start with OTP + live GPS
+      try {
+        await api.post(`/coach-app/v2/sessions/${sessionId}/start`, {
+          bookingId: session?.bookingId || sessionId,
+          code: trimmedOtp,
+          lat: coords.latitude,
+          lng: coords.longitude,
+        });
+      } catch (errV2: any) {
+        if (errV2?.response?.status === 404) {
+          try {
+            await api.put(`/coach-app/sessions/${sessionId}/attendance`, { otp: trimmedOtp });
+          } catch (errAtt: any) {
+            if (errAtt?.response?.status === 404) {
+              await api.put(`/coach-app/sessions/${sessionId}/start`, { otp: trimmedOtp });
+            } else {
+              throw errAtt;
+            }
+          }
         } else {
-          throw errAtt;
+          throw errV2;
         }
       }
 
@@ -114,11 +144,10 @@ export function SessionOtpVerificationModal({ visible, onClose, session, onSucce
       }
 
       setIsVerifying(false);
-      const serverMsg = 
-        err?.response?.data?.message || 
-        err?.response?.data?.error || 
-        err?.message || 
-        'Invalid attendance code or outside session start window (±15 min).';
+      const serverMsg = getFriendlyApiErrorMessage(
+        err,
+        'Invalid attendance code or outside session start window (±15 min).'
+      );
 
       const lowerMsg = serverMsg.toLowerCase();
       if (

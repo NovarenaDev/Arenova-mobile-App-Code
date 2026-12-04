@@ -8,6 +8,10 @@ import { useAuthStore } from '@/store';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import * as ImagePicker from 'expo-image-picker';
+import { WebView } from 'react-native-webview';
+import * as Location from 'expo-location';
+import { getMapHtml } from '@/utils/mapHtml';
+import { extractBaseLocation, formatCoords } from '@/utils/baseLocationHelpers';
 
 interface LocalFile {
   id: string;
@@ -47,6 +51,15 @@ export default function CoachOnboardingScreen() {
   const [achievements, setAchievements] = useState<string[]>(['']);
   const [selectedFiles, setSelectedFiles] = useState<LocalFile[]>([]);
 
+  // Registered Base Location state
+  const [baseLat, setBaseLat] = useState<number | null>(null);
+  const [baseLng, setBaseLng] = useState<number | null>(null);
+  const [baseAddress, setBaseAddress] = useState<string>('');
+  const [baseMapModalVisible, setBaseMapModalVisible] = useState(false);
+  const [tempMapData, setTempMapData] = useState<any>(null);
+  const [mapInitCoords, setMapInitCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [isSubmittingStandaloneBase, setIsSubmittingStandaloneBase] = useState(false);
+
   const [showAgreementModal, setShowAgreementModal] = useState(false);
   const [isFetchingTerms, setIsFetchingTerms] = useState(false);
   const [agreementData, setAgreementData] = useState<{ title: string; text: string }>({
@@ -65,6 +78,8 @@ export default function CoachOnboardingScreen() {
       }
     },
     enabled: !!user,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
   const { data: profileData } = useQuery({
@@ -78,6 +93,8 @@ export default function CoachOnboardingScreen() {
       }
     },
     enabled: !!user,
+    staleTime: 0,
+    refetchOnMount: 'always',
   });
 
   const { data: termsQueryData } = useQuery({
@@ -91,6 +108,66 @@ export default function CoachOnboardingScreen() {
       }
     }
   });
+
+  const { data: profileCompletionData } = useQuery({
+    queryKey: ['coachProfileCompletion'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/profile-completion');
+        return res.data?.data || res.data;
+      } catch (e) {
+        return null;
+      }
+    },
+    enabled: !!user,
+  });
+
+  const { data: baseLocationData, refetch: refetchBaseLocation } = useQuery({
+    queryKey: ['coachBaseLocation'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v2/base');
+        return res.data?.data || res.data;
+      } catch (e) {
+        return null;
+      }
+    },
+    enabled: !!user,
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+
+  const { data: baseChangesData, refetch: refetchBaseChanges } = useQuery({
+    queryKey: ['coachBaseChanges'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v2/base-changes');
+        return res.data?.data || res.data || [];
+      } catch (e) {
+        return [];
+      }
+    },
+    enabled: !!user,
+    staleTime: 0,
+    refetchOnMount: 'always',
+  });
+
+  const pendingBaseRequest = Array.isArray(baseChangesData)
+    ? baseChangesData.find((req: any) => (req?.status || '').toUpperCase() === 'PENDING')
+    : null;
+
+  useEffect(() => {
+    if (baseLocationData && baseLat === null) {
+      const extracted = extractBaseLocation(baseLocationData, city || user?.location || 'Hyderabad');
+      if (extracted.lat !== null && extracted.lng !== null) {
+        setBaseLat(extracted.lat);
+        setBaseLng(extracted.lng);
+      }
+      if (extracted.displayName && !baseAddress) {
+        setBaseAddress(extracted.displayName);
+      }
+    }
+  }, [baseLocationData]);
 
   useEffect(() => {
     const statusObj = coachStatusData;
@@ -225,6 +302,94 @@ export default function CoachOnboardingScreen() {
     }
   };
 
+  const openBaseMapPicker = async (customLat?: number, customLng?: number) => {
+    let initialLat = customLat ?? (baseLat || 0);
+    let initialLng = customLng ?? (baseLng || 0);
+
+    if (!initialLat || !initialLng || initialLat === 0) {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted') {
+          const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          if (loc?.coords?.latitude && loc?.coords?.longitude) {
+            initialLat = loc.coords.latitude;
+            initialLng = loc.coords.longitude;
+          }
+        }
+      } catch (err) {
+        console.log('Could not get GPS location for base map:', err);
+      }
+    }
+
+    if (!initialLat || initialLat === 0) {
+      initialLat = 17.4300;
+      initialLng = 78.4500;
+    }
+
+    setMapInitCoords({
+      lat: initialLat,
+      lng: initialLng
+    });
+    setBaseMapModalVisible(true);
+  };
+
+  const confirmBaseMapSelection = async () => {
+    if (tempMapData && tempMapData.latitude && tempMapData.longitude) {
+      const lat = parseFloat(tempMapData.latitude);
+      const lng = parseFloat(tempMapData.longitude);
+      setBaseLat(lat);
+      setBaseLng(lng);
+      const resolvedAddress = tempMapData.address && tempMapData.address !== 'Fetching address details...'
+        ? tempMapData.address
+        : (tempMapData.name || '');
+      setBaseAddress(resolvedAddress);
+
+      if (!addressLine1 && tempMapData.name) {
+        setAddressLine1(tempMapData.name);
+      }
+      if (!city && tempMapData.city) {
+        setCity(tempMapData.city);
+      }
+
+      setBaseMapModalVisible(false);
+      setTempMapData(null);
+
+      if (screenMode === 'under_review' || screenMode === 'rejected') {
+        try {
+          setIsSubmittingStandaloneBase(true);
+          try {
+            await api.post('/coach-app/v2/base-changes', { 
+              lat, 
+              lng,
+              address: resolvedAddress,
+              city: tempMapData.city || city || ''
+            });
+          } catch (richErr: any) {
+            if (richErr?.response?.status === 400 || richErr?.response?.status === 422) {
+              await api.post('/coach-app/v2/base-changes', { lat, lng });
+            } else {
+              throw richErr;
+            }
+          }
+          await Promise.all([refetchBaseChanges(), refetchBaseLocation()]);
+          queryClient.invalidateQueries({ queryKey: ['coachBaseChanges'] });
+          queryClient.invalidateQueries({ queryKey: ['coachBaseLocation'] });
+          Alert.alert(
+            'Base Location Submitted',
+            'Your Registered Base Location has been submitted for admin review! The admin can now verify your base and approve your KYC.'
+          );
+        } catch (err: any) {
+          Alert.alert(
+            'Submission Notice',
+            err?.response?.data?.message || err?.message || 'Failed to submit base location. Please try again.'
+          );
+        } finally {
+          setIsSubmittingStandaloneBase(false);
+        }
+      }
+    }
+  };
+
   const submitProfileMutation = useMutation({
     mutationFn: async () => {
       const cleanEmail = email.trim().toLowerCase();
@@ -233,7 +398,9 @@ export default function CoachOnboardingScreen() {
         line1: addressLine1.trim() || city.trim(),
         city: city.trim(),
         state: stateName.trim() || city.trim(),
-        pincode: pincode.trim() || '000000'
+        pincode: pincode.trim() || '000000',
+        latitude: baseLat || 0,
+        longitude: baseLng || 0
       };
 
       const formData = new FormData();
@@ -252,17 +419,50 @@ export default function CoachOnboardingScreen() {
           name: file.name,
           type: file.type
         } as any);
+        formData.append('documentTypes', file.documentType);
       });
 
-      const docTypesOrder = selectedFiles.map(f => f.documentType).join(',');
-      formData.append('documentTypes', docTypesOrder);
-
       const res = await api.put('/coach-app/onboarding', formData);
+
+      // Submit Registered Base Location request as required by Section 4 & 5
+      if (baseLat && baseLng) {
+        const numericLat = Number(baseLat);
+        const numericLng = Number(baseLng);
+        try {
+          await api.post('/coach-app/v2/base-changes', {
+            lat: numericLat,
+            lng: numericLng,
+            address: baseAddress || addressLine1 || city,
+            city: city
+          });
+        } catch (baseErr: any) {
+          if (baseErr?.response?.status === 400 || baseErr?.response?.status === 422) {
+            try {
+              await api.post('/coach-app/v2/base-changes', {
+                lat: numericLat,
+                lng: numericLng
+              });
+            } catch (fallbackErr: any) {
+              console.warn('Base change fallback submission in onboarding:', fallbackErr?.response?.data || fallbackErr?.message);
+            }
+          } else {
+            console.warn('Base change submission in onboarding:', baseErr?.response?.data || baseErr?.message);
+          }
+        }
+      }
+
       return res.data;
     },
-    onSuccess: (data) => {
+    onSuccess: async () => {
+      await Promise.all([
+        refetchBaseChanges(),
+        refetchBaseLocation(),
+        refetchStatus(),
+      ]);
       queryClient.invalidateQueries({ queryKey: ['coachAppStatus'] });
       queryClient.invalidateQueries({ queryKey: ['coachOnboardingProfile'] });
+      queryClient.invalidateQueries({ queryKey: ['coachBaseChanges'] });
+      queryClient.invalidateQueries({ queryKey: ['coachBaseLocation'] });
       if (user) {
         setUser({ ...user, status: 'under_review', email: email.trim().toLowerCase() });
       }
@@ -283,6 +483,13 @@ export default function CoachOnboardingScreen() {
     const emailRegex = /^\w+([\.-]?\w+)*@\w+([\.-]?\w+)*(\.\w\w+)+$/;
     if (!emailRegex.test(cleanEmail)) {
       Alert.alert('Invalid Email', 'Please enter a valid email address.');
+      return;
+    }
+    if (!baseLat || !baseLng || isNaN(Number(baseLat)) || isNaN(Number(baseLng))) {
+      Alert.alert(
+        'Registered Base Location Required',
+        'Please pin your Registered Base Location on the map. Admin requires this to approve your coach profile and verify nearby coaching venues.'
+      );
       return;
     }
     if (!experience.trim() || isNaN(Number(experience)) || Number(experience) < 0) {
@@ -332,6 +539,87 @@ export default function CoachOnboardingScreen() {
     setShowAgreementModal(true);
   };
 
+  const renderBaseMapModal = () => (
+    <Modal
+      animationType="slide"
+      visible={baseMapModalVisible}
+      onRequestClose={() => setBaseMapModalVisible(false)}
+    >
+      <SafeAreaView style={{ flex: 1, backgroundColor: '#FFFFFF' }} edges={['top', 'bottom']}>
+        <View className="px-4 py-4 flex-row items-center justify-between border-b border-gray-100 shadow-sm z-10 bg-white">
+          <TouchableOpacity onPress={() => setBaseMapModalVisible(false)} className="p-2 -ml-2 mr-4">
+            <Ionicons name="arrow-back" size={24} color="#0F2C59" />
+          </TouchableOpacity>
+          <Typography variant="subtitle1" color="secondary" weight="bold" className="flex-1 font-outfit-bold">
+            Pin Registered Base Location
+          </Typography>
+        </View>
+
+        <View style={{ flex: 1, position: 'relative' }}>
+          {mapInitCoords && (
+            <WebView
+              key={`base_map_${mapInitCoords.lat}_${mapInitCoords.lng}`}
+              source={{ 
+                html: getMapHtml(mapInitCoords.lat, mapInitCoords.lng),
+                baseUrl: 'https://arenova.app'
+              }}
+              style={{ flex: 1, backgroundColor: '#F3F4F6' }}
+              containerStyle={{ flex: 1 }}
+              onMessage={(event) => {
+                try {
+                  const data = JSON.parse(event.nativeEvent.data);
+                  if (data && data.latitude) {
+                    setTempMapData(data);
+                  }
+                } catch (e) {
+                  console.error('Failed to parse map data:', e);
+                }
+              }}
+              geolocationEnabled={true}
+              javaScriptEnabled={true}
+              domStorageEnabled={true}
+              originWhitelist={['*']}
+              mixedContentMode="always"
+              allowFileAccess={true}
+              allowUniversalAccessFromFileURLs={true}
+              startInLoadingState={true}
+              renderLoading={() => (
+                <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: '#F3F4F6' }}>
+                  <ActivityIndicator size="large" color="#FF5100" />
+                  <Typography variant="caption" className="font-outfit text-gray-500 mt-2">
+                    Loading Map...
+                  </Typography>
+                </View>
+              )}
+              onError={(e) => console.warn('Map WebView error:', e.nativeEvent)}
+              onHttpError={(e) => console.warn('Map WebView HTTP error:', e.nativeEvent)}
+            />
+          )}
+
+          <View className="absolute left-4 right-4 bg-white rounded-2xl p-4 shadow-lg border border-gray-100 z-20" style={{ bottom: Math.max(insets.bottom + 16, 24) }}>
+            <View className="flex-row items-start mb-4">
+              <Ionicons name="location-sharp" size={20} color="#FF5100" className="mr-2 mt-0.5" />
+              <View className="flex-1">
+                <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold mb-1">
+                  {tempMapData && tempMapData.address !== 'Fetching address details...' ? tempMapData.name : 'Selected Base Location'}
+                </Typography>
+                <Typography variant="caption" color="text" className="font-outfit text-gray-500 leading-4" numberOfLines={2}>
+                  {tempMapData?.address || "Tap map or search to select your base coaching location..."}
+                </Typography>
+              </View>
+            </View>
+
+            <Button 
+              title={screenMode === 'form' ? "Confirm Registered Base" : "Confirm & Submit Base to Admin"}
+              onPress={confirmBaseMapSelection} 
+              disabled={!tempMapData || tempMapData.address === 'Fetching address details...'}
+            />
+          </View>
+        </View>
+      </SafeAreaView>
+    </Modal>
+  );
+
   if (screenMode === 'under_review') {
     return (
       <SafeAreaView className="flex-1 bg-[#EEF3F9]" edges={['top']}>
@@ -355,6 +643,85 @@ export default function CoachOnboardingScreen() {
                 Status: Under KYC Review
               </Typography>
             </View>
+
+            {(() => {
+              const fallbackCity = city || user?.location || 'Hyderabad, Telangana';
+              const approvedInfo = extractBaseLocation(baseLocationData, fallbackCity);
+              const approvedCoords = formatCoords(approvedInfo.lat, approvedInfo.lng);
+
+              const pendingBase = pendingBaseRequest ? extractBaseLocation(pendingBaseRequest, fallbackCity) : null;
+              const pendingCoords = pendingBase ? formatCoords(pendingBase.lat, pendingBase.lng) : null;
+
+              if (pendingBaseRequest && pendingBase) {
+                return (
+                  <View className="w-full bg-blue-50 border border-blue-200 rounded-2xl p-3.5 mb-5 flex-row items-center">
+                    <Ionicons name="time" size={20} color="#2563EB" className="mr-2.5" />
+                    <View className="flex-1">
+                      <Typography variant="subtitle2" weight="bold" className="text-blue-900 font-outfit-bold">
+                        {pendingBase.displayName}
+                      </Typography>
+                      {pendingCoords ? (
+                        <Typography variant="caption" className="text-blue-800 font-outfit text-xs mt-0.5">
+                          Coordinates: {pendingCoords}
+                        </Typography>
+                      ) : null}
+                      <Typography variant="caption" className="text-blue-600 font-outfit text-[11px] mt-0.5">
+                        Pending Admin Approval in Base Review Queue
+                      </Typography>
+                    </View>
+                    <TouchableOpacity 
+                      onPress={() => openBaseMapPicker(pendingBase.lat ?? undefined, pendingBase.lng ?? undefined)} 
+                      className="p-1.5 bg-blue-100 rounded-full"
+                    >
+                      <Ionicons name="pencil" size={16} color="#2563EB" />
+                    </TouchableOpacity>
+                  </View>
+                );
+              }
+
+              if (approvedInfo.lat !== null || baseLocationData) {
+                return (
+                  <View className="w-full bg-emerald-50 border border-emerald-200 rounded-2xl p-3.5 mb-5 flex-row items-center">
+                    <Ionicons name="checkmark-circle" size={20} color="#10B981" className="mr-2.5" />
+                    <View className="flex-1">
+                      <Typography variant="subtitle2" weight="bold" className="text-emerald-900 font-outfit-bold">
+                        {approvedInfo.displayName}
+                      </Typography>
+                      {approvedCoords ? (
+                        <Typography variant="caption" className="text-emerald-800 font-outfit text-xs mt-0.5">
+                          Coordinates: {approvedCoords}
+                        </Typography>
+                      ) : null}
+                      <Typography variant="caption" className="text-emerald-600 font-outfit text-[11px] mt-0.5">
+                        Approved Base Location
+                      </Typography>
+                    </View>
+                  </View>
+                );
+              }
+
+              return (
+                <View className="w-full bg-amber-50 border border-amber-300 rounded-2xl p-4 mb-5 shadow-sm">
+                  <View className="flex-row items-start mb-2.5">
+                    <Ionicons name="alert-circle" size={22} color="#D97706" className="mr-2 mt-0.5" />
+                    <View className="flex-1">
+                      <Typography variant="subtitle2" weight="bold" className="text-amber-900 font-outfit-bold">
+                        Base Location Required by Admin
+                      </Typography>
+                      <Typography variant="caption" className="text-amber-800 font-outfit mt-0.5 leading-4">
+                        Admin cannot approve your coach profile because no registered base location request was submitted. Pin your base below so admin can approve it.
+                      </Typography>
+                    </View>
+                  </View>
+                  <Button
+                    title="Pin & Submit Base Location"
+                    size="sm"
+                    isLoading={isSubmittingStandaloneBase}
+                    onPress={() => openBaseMapPicker()}
+                  />
+                </View>
+              );
+            })()}
 
             <Button 
               title="Check Approval Status" 
@@ -409,6 +776,7 @@ export default function CoachOnboardingScreen() {
             </TouchableOpacity>
           </View>
         </View>
+        {renderBaseMapModal()}
       </SafeAreaView>
     );
   }
@@ -472,6 +840,7 @@ export default function CoachOnboardingScreen() {
             </TouchableOpacity>
           </View>
         </View>
+        {renderBaseMapModal()}
       </SafeAreaView>
     );
   }
@@ -593,6 +962,61 @@ export default function CoachOnboardingScreen() {
                   keyboardType="numeric" 
                   maxLength={6}
                   className="mb-0"
+                />
+              </View>
+
+              <View className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm mt-1">
+                <View className="flex-row items-center justify-between mb-1">
+                  <View className="flex-row items-center">
+                    <Ionicons name="location-sharp" size={18} color="#FF5100" className="mr-1.5" />
+                    <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold">
+                      Registered Base Location *
+                    </Typography>
+                  </View>
+                  {baseLat && baseLng ? (
+                    <View className="bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                      <Typography variant="caption" className="text-emerald-700 font-bold text-[10px]">
+                        ✓ Pinned
+                      </Typography>
+                    </View>
+                  ) : (
+                    <View className="bg-red-50 px-2 py-0.5 rounded-full border border-red-200">
+                      <Typography variant="caption" className="text-red-700 font-bold text-[10px]">
+                        Required
+                      </Typography>
+                    </View>
+                  )}
+                </View>
+
+                <Typography variant="caption" color="muted" className="mb-3 font-outfit text-xs leading-4">
+                  Admin requires your verified coaching base coordinates to match with nearby venues and approve your profile.
+                </Typography>
+
+                {baseLat && baseLng ? (
+                  <View className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-3 mb-3">
+                    <Typography variant="body2" weight="bold" className="text-[#0F2C59] font-outfit-bold text-sm mb-0.5" numberOfLines={2}>
+                      {baseAddress || `${addressLine1 || city}, ${city}`}
+                    </Typography>
+                    {formatCoords(baseLat, baseLng) ? (
+                      <Typography variant="caption" className="text-emerald-800 font-outfit text-[11px]">
+                        Coordinates: {formatCoords(baseLat, baseLng)}
+                      </Typography>
+                    ) : null}
+                  </View>
+                ) : (
+                  <View className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-3">
+                    <Typography variant="caption" className="text-amber-800 font-outfit text-xs">
+                      No base location pinned yet. Tap below to select your base on the map.
+                    </Typography>
+                  </View>
+                )}
+
+                <Button
+                  title={baseLat && baseLng ? "Change Base Location on Map" : "Pin Base Location on Map"}
+                  variant={baseLat && baseLng ? "outline" : "primary"}
+                  size="sm"
+                  leftIcon={<Ionicons name="map-outline" size={16} color={baseLat && baseLng ? "#FF5100" : "#FFFFFF"} />}
+                  onPress={() => openBaseMapPicker()}
                 />
               </View>
 
@@ -853,6 +1277,8 @@ export default function CoachOnboardingScreen() {
           </View>
         </View>
       </Modal>
+
+      {renderBaseMapModal()}
     </SafeAreaView>
   );
 }

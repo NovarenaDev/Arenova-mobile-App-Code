@@ -8,6 +8,8 @@ import { useAuthStore } from '@/store';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { SessionOtpVerificationModal } from '@/components/shared/SessionOtpVerificationModal';
+import { getQuickLocationCoordinates } from '@/utils/communityHelpers';
+import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
 import { 
   resolveSessionTime, 
   resolveSessionDate, 
@@ -189,6 +191,8 @@ export default function SessionSummaryScreen() {
     : resolveSessionTitle(existingBooking, coachUser);
 
   const resolvedCoachName = 
+    existingBooking?.currentCoach?.name ||
+    existingBooking?.currentCoachName ||
     coachName || 
     existingBooking?.coach?.name || 
     (typeof existingBooking?.coach === 'string' ? existingBooking?.coach : null) || 
@@ -204,25 +208,59 @@ export default function SessionSummaryScreen() {
     existingBooking?.price ||
     '0';
 
-  const parentAttendanceOtp = existingBooking?.attendanceOtp ? String(existingBooking.attendanceOtp) : '';
+  const { data: sessionCodeResponse } = useQuery({
+    queryKey: ['bookingSessionCode', id],
+    queryFn: async () => {
+      try {
+        const res = await api.get(`/v2/bookings/${id}/session-code`);
+        return res.data?.data || res.data;
+      } catch {
+        return null;
+      }
+    },
+    enabled: !isCoach && !isCheckoutMode && !!id,
+  });
+
+  const parentAttendanceOtp = String(
+    sessionCodeResponse?.code ??
+    sessionCodeResponse?.sessionCode ??
+    existingBooking?.attendanceOtp ??
+    ''
+  );
 
   const endSessionMutation = useMutation({
     mutationFn: async () => {
+      const coords = await getQuickLocationCoordinates();
+      if (!coords || !coords.latitude || !coords.longitude || (coords.latitude === 0 && coords.longitude === 0)) {
+        throw new Error('Fresh GPS location is required to complete this session. Please enable precise location and try again.');
+      }
       if (id) markSessionAsLocallyCompleted(id);
       try {
-        const res = await api.put(`/coach-app/sessions/${id}/end`);
-        return res.data;
-      } catch (err: any) {
-        if (err?.response?.status === 404) {
+        const resV2 = await api.post(`/coach-app/v2/sessions/${id}/complete`, {
+          lat: coords.latitude,
+          lng: coords.longitude,
+          reason: 'Session complete',
+        });
+        return resV2.data;
+      } catch (errV2: any) {
+        if (errV2?.response?.status === 404) {
           try {
-            const fallbackRes = await api.put(`/coaches/my/sessions/${id}/status`, { status: 'completed' });
-            return fallbackRes.data;
-          } catch {
-            const fallbackRes2 = await api.put(`/bookings/${id}/status`, { status: 'completed' });
-            return fallbackRes2.data;
+            const res = await api.put(`/coach-app/sessions/${id}/end`);
+            return res.data;
+          } catch (err: any) {
+            if (err?.response?.status === 404) {
+              try {
+                const fallbackRes = await api.put(`/coaches/my/sessions/${id}/status`, { status: 'completed' });
+                return fallbackRes.data;
+              } catch {
+                const fallbackRes2 = await api.put(`/bookings/${id}/status`, { status: 'completed' });
+                return fallbackRes2.data;
+              }
+            }
+            throw err;
           }
         }
-        throw err;
+        throw errV2;
       }
     },
     onSuccess: () => {
@@ -233,15 +271,86 @@ export default function SessionSummaryScreen() {
       Alert.alert('Session Completed', 'Session ended successfully!');
     },
     onError: (err: any) => {
-      const msg = err?.response?.data?.message || err?.message || 'Could not end session. Please try again.';
-      Alert.alert('Cannot End Session', msg);
+      Alert.alert('Cannot End Session', getFriendlyApiErrorMessage(err, 'Could not end session. Please try again.'));
+    }
+  });
+
+  const { data: swapOfferData, refetch: refetchSwapOffer } = useQuery({
+    queryKey: ['bookingSwapOffer', id],
+    queryFn: async () => {
+      try {
+        const res = await api.get(`/v2/bookings/${id}/swap`);
+        return res.data?.data || res.data;
+      } catch {
+        return null;
+      }
+    },
+    enabled: !isCoach && !isCheckoutMode && !!id,
+  });
+
+  const { data: sessionRefundData } = useQuery({
+    queryKey: ['bookingRefundStatus', id, existingBooking?.refundRequestId],
+    queryFn: async () => {
+      try {
+        if (existingBooking?.refundRequestId) {
+          const res = await api.get(`/refunds/${existingBooking.refundRequestId}`);
+          return res.data?.data || res.data;
+        }
+        const resList = await api.get('/refunds/my', {
+          params: { sourceType: 'SESSION', page: 1, limit: 20 },
+        });
+        const list = resList.data?.data || resList.data || [];
+        if (Array.isArray(list)) {
+          return list.find((r: any) => String(r.sourceId || r.bookingId || '') === String(id)) || null;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    enabled: !isCoach && !isCheckoutMode && !!id,
+  });
+
+  const swapDecisionMutation = useMutation({
+    mutationFn: async ({ swapCaseId, decision }: { swapCaseId: string; decision: 'ACCEPT' | 'DECLINE' }) => {
+      const res = await api.post(`/v2/bookings/${id}/swap/decision`, { swapCaseId, decision });
+      return res.data;
+    },
+    onSuccess: (_, vars) => {
+      refetchSwapOffer();
+      refetchBooking();
+      queryClient.invalidateQueries({ queryKey: ['bookingSessionCode', id] });
+      queryClient.invalidateQueries({ queryKey: ['playerBookings'] });
+      queryClient.invalidateQueries({ queryKey: ['parentBookings'] });
+      Alert.alert(
+        vars.decision === 'ACCEPT' ? 'Replacement Accepted' : 'Replacement Declined',
+        vars.decision === 'ACCEPT'
+          ? 'Your booking has been moved to the replacement coach.'
+          : 'You declined the replacement. Eligible refund processing has been initiated.'
+      );
+    },
+    onError: (err: any) => {
+      Alert.alert('Swap Notice', getFriendlyApiErrorMessage(err, 'Unable to submit swap decision.'));
     }
   });
 
   const coachCancelMutation = useMutation({
     mutationFn: async (reason: string) => {
-      const res = await api.post(`/coach-app/sessions/${id}/cancel`, { reason });
-      return res.data;
+      const idempotencyKey = `coach_cancel_${id}_${Date.now()}`;
+      try {
+        const resV2 = await api.post(`/coach-app/v2/sessions/${id}/cancel`, {
+          reason,
+          idempotencyKey,
+          expectedRevision: existingBooking?.revision ?? 1,
+        });
+        return resV2.data;
+      } catch (errV2: any) {
+        if (errV2?.response?.status === 404) {
+          const res = await api.post(`/coach-app/sessions/${id}/cancel`, { reason });
+          return res.data;
+        }
+        throw errV2;
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
@@ -252,7 +361,7 @@ export default function SessionSummaryScreen() {
       router.back();
     },
     onError: (err: any) => {
-      Alert.alert('Cancellation Error', err?.response?.data?.message || 'Failed to cancel group session');
+      Alert.alert('Cancellation Error', getFriendlyApiErrorMessage(err, 'Failed to cancel group session'));
     }
   });
 
@@ -274,8 +383,16 @@ export default function SessionSummaryScreen() {
 
   const disputeMutation = useMutation({
     mutationFn: async ({ type, reason }: { type: string; reason: string }) => {
-      const res = await api.post(`/bookings/${id}/dispute`, { type, reason });
-      return res.data;
+      try {
+        const resV2 = await api.post(`/v2/bookings/${id}/dispute`, { reason, type });
+        return resV2.data;
+      } catch (errV2: any) {
+        if (errV2?.response?.status === 404) {
+          const res = await api.post(`/bookings/${id}/dispute`, { type, reason });
+          return res.data;
+        }
+        throw errV2;
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['playerBookings'] });
@@ -287,14 +404,22 @@ export default function SessionSummaryScreen() {
       refetchBooking();
     },
     onError: (err: any) => {
-      Alert.alert('Dispute Submission Error', err?.response?.data?.message || 'Could not submit dispute report.');
+      Alert.alert('Dispute Submission Error', getFriendlyApiErrorMessage(err, 'Could not submit dispute report.'));
     }
   });
 
   const cancelUnpaidBookingMutation = useMutation({
     mutationFn: async (cancellationNote: string) => {
-      const res = await api.put(`/bookings/${id}/cancel`, { cancellationNote });
-      return res.data;
+      try {
+        const resV2 = await api.post(`/v2/bookings/${id}/cancel`, { reason: cancellationNote });
+        return resV2.data;
+      } catch (errV2: any) {
+        if (errV2?.response?.status === 404) {
+          const res = await api.put(`/bookings/${id}/cancel`, { cancellationNote });
+          return res.data;
+        }
+        throw errV2;
+      }
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['playerBookings'] });
@@ -303,7 +428,7 @@ export default function SessionSummaryScreen() {
       router.back();
     },
     onError: (err: any) => {
-      Alert.alert('Error', err?.response?.data?.message || 'Failed to cancel booking');
+      Alert.alert('Error', getFriendlyApiErrorMessage(err, 'Failed to cancel booking'));
     }
   });
 
@@ -477,6 +602,151 @@ export default function SessionSummaryScreen() {
                 </Typography>
               </View>
             </View>
+
+            {!isCoach && swapOfferData && (() => {
+              const offer = swapOfferData?.offer ?? (swapOfferData?.swapCaseId || swapOfferData?._id || swapOfferData?.id ? swapOfferData : null);
+              if (!offer || (!offer.swapCaseId && !offer._id && !offer.id)) return null;
+              const swapStatus = String(offer.decision || offer.decisionStatus || offer.status || 'PENDING').toUpperCase();
+              const isPendingSwap = ['PENDING', 'OFFERED', 'SWAP_PENDING', 'AWAITING_DECISION'].includes(swapStatus);
+              const isUnavailable = swapStatus === 'UNAVAILABLE' || Boolean(offer.invalidatedAt);
+              const deadlineVal = offer.deadlineAt || offer.expiresAt;
+              const expiresAtMs = deadlineVal ? new Date(deadlineVal).getTime() : null;
+              const isExpired = swapStatus === 'EXPIRED' || Boolean(expiresAtMs && !Number.isNaN(expiresAtMs) && expiresAtMs < Date.now());
+              const canDecide = offer.canDecide !== false && isPendingSwap && !isExpired && !isUnavailable;
+              if (!isPendingSwap && !isExpired && !isUnavailable) return null;
+              const swapCaseId = String(offer.swapCaseId || offer._id || offer.id);
+              const replacementName =
+                offer.replacementCoach?.name ||
+                offer.replacementCoachName ||
+                offer.coachName ||
+                'Assigned Replacement Coach';
+
+              return (
+                <View className="bg-white rounded-2xl p-4 mb-4 shadow-sm border border-orange-200">
+                  <View className="flex-row items-center justify-between mb-2">
+                    <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold">
+                      Replacement Coach Offer
+                    </Typography>
+                    <View className={`px-2.5 py-1 rounded-full ${isExpired || isUnavailable ? 'bg-gray-100' : 'bg-orange-50'}`}>
+                      <Typography
+                        variant="caption"
+                        weight="bold"
+                        className={`font-outfit-bold ${isExpired || isUnavailable ? 'text-gray-500' : 'text-[#FF5100]'}`}
+                      >
+                        {isUnavailable ? 'Unavailable' : isExpired ? 'Expired' : canDecide ? 'Action Needed' : 'Pending'}
+                      </Typography>
+                    </View>
+                  </View>
+                  <Typography variant="body2" color="secondary" className="font-outfit mb-3">
+                    {isUnavailable
+                      ? 'This replacement offer is no longer available. Please refresh your booking status.'
+                      : isExpired
+                        ? 'This replacement coach offer has expired. Refund status will update automatically.'
+                        : `${replacementName} has been reserved as your replacement coach for this session.`}
+                  </Typography>
+                  {isUnavailable && (
+                    <TouchableOpacity
+                      onPress={() => {
+                        refetchSwapOffer();
+                        refetchBooking();
+                      }}
+                      className="py-2.5 rounded-xl border border-gray-300 items-center justify-center bg-white"
+                    >
+                      <Typography variant="body2" color="secondary" weight="bold" className="font-outfit-bold">
+                        Refresh Booking
+                      </Typography>
+                    </TouchableOpacity>
+                  )}
+                  {canDecide && (
+                    <View className="flex-row gap-3">
+                      <TouchableOpacity
+                        disabled={swapDecisionMutation.isPending}
+                        onPress={() => swapDecisionMutation.mutate({ swapCaseId, decision: 'DECLINE' })}
+                        className="flex-1 py-2.5 rounded-xl border border-gray-300 items-center justify-center bg-white"
+                      >
+                        <Typography variant="body2" color="secondary" weight="bold" className="font-outfit-bold">
+                          Decline
+                        </Typography>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        disabled={swapDecisionMutation.isPending}
+                        onPress={() => swapDecisionMutation.mutate({ swapCaseId, decision: 'ACCEPT' })}
+                        className="flex-1 py-2.5 rounded-xl items-center justify-center bg-[#FF5100]"
+                      >
+                        <Typography variant="body2" className="text-white font-outfit-bold" weight="bold">
+                          {swapDecisionMutation.isPending ? 'Submitting...' : 'Accept'}
+                        </Typography>
+                      </TouchableOpacity>
+                    </View>
+                  )}
+                </View>
+              );
+            })()}
+
+            {!isCoach && (() => {
+              const refundInfo = swapOfferData?.refund || sessionRefundData;
+              const bookingStatusUpper = String(existingBooking?.status || '').toUpperCase();
+              const paymentStatusUpper = String(existingBooking?.paymentStatus || '').toUpperCase();
+              const hasRefundState = Boolean(refundInfo) || bookingStatusUpper === 'REFUND_PENDING' || bookingStatusUpper === 'REFUNDED' || paymentStatusUpper === 'REFUNDED';
+              if (!hasRefundState) return null;
+
+              const rawStatus = String(refundInfo?.status || (bookingStatusUpper === 'REFUNDED' || paymentStatusUpper === 'REFUNDED' ? 'COMPLETED' : 'PROCESSING')).toUpperCase();
+              const statusLabelMap: Record<string, string> = {
+                REQUESTED: 'Waiting for review',
+                APPROVED: 'Approved; waiting for processing',
+                PROCESSING: 'Refund processing',
+                COMPLETED: 'Refund processed',
+                FAILED: 'Refund needs attention',
+                REJECTED: 'Refund rejected',
+              };
+              const statusLabel = statusLabelMap[rawStatus] || 'Refund processing';
+              const isCompleted = rawStatus === 'COMPLETED';
+              const needsAttention = Boolean(refundInfo?.reviewRequired) || String(refundInfo?.walletStatus || '').toUpperCase() === 'MANUAL_REVIEW' || rawStatus === 'FAILED';
+              const amountInr =
+                typeof refundInfo?.amountPaise === 'number'
+                  ? (refundInfo.amountPaise / 100).toFixed(refundInfo.amountPaise % 100 === 0 ? 0 : 2)
+                  : refundInfo?.amount ?? resolvedPrice;
+
+              return (
+                <View className="bg-white rounded-2xl p-4 mb-4 shadow-sm border border-gray-100">
+                  <View className="flex-row items-center justify-between mb-1.5">
+                    <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold">
+                      Refund Status
+                    </Typography>
+                    <View className="flex-row items-center gap-1.5">
+                      {needsAttention && (
+                        <View className="px-2 py-1 rounded-full bg-orange-50">
+                          <Typography variant="caption" weight="bold" className="font-outfit-bold text-[#FF5100]">
+                            Attention Needed
+                          </Typography>
+                        </View>
+                      )}
+                      <View className={`px-2.5 py-1 rounded-full ${isCompleted ? 'bg-green-50' : rawStatus === 'FAILED' || rawStatus === 'REJECTED' ? 'bg-red-50' : 'bg-blue-50'}`}>
+                        <Typography
+                          variant="caption"
+                          weight="bold"
+                          className={`font-outfit-bold ${isCompleted ? 'text-green-700' : rawStatus === 'FAILED' || rawStatus === 'REJECTED' ? 'text-red-600' : 'text-[#0F2C59]'}`}
+                        >
+                          {statusLabel}
+                        </Typography>
+                      </View>
+                    </View>
+                  </View>
+                  <Typography variant="body2" color="secondary" className="font-outfit">
+                    {isCompleted
+                      ? `₹${amountInr} has been refunded to your original payment method.`
+                      : rawStatus === 'FAILED'
+                        ? `₹${amountInr} refund needs staff attention. Please do not pay again.`
+                        : `₹${amountInr} — ${statusLabel}. Funds return to the original payment method.`}
+                  </Typography>
+                  {isCompleted && refundInfo?.providerRefundId ? (
+                    <Typography variant="caption" color="muted" className="font-outfit mt-1.5">
+                      Reference: {String(refundInfo.providerRefundId)}
+                    </Typography>
+                  ) : null}
+                </View>
+              );
+            })()}
 
             {!isCoach && isPaid && (
               <View className="bg-white rounded-2xl p-4 mb-4 shadow-sm border border-gray-100 flex-row justify-between items-center">

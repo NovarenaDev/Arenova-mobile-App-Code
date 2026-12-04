@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { View, ScrollView, TouchableOpacity, KeyboardAvoidingView, Platform, Alert, Modal, ActivityIndicator } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router, useLocalSearchParams } from 'expo-router';
+import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
-import { Typography, Button, TextInput } from '@/components/ui';
+import { Typography, Button, TextInput, OtpInput } from '@/components/ui';
 import { useAuthStore } from '@/store';
 import { useMutation } from '@tanstack/react-query';
 import { api } from '@/services/api';
@@ -33,6 +33,8 @@ export default function LoginScreen() {
   const [isPhoneSending, setIsPhoneSending] = useState(false);
   const [isPhoneVerifying, setIsPhoneVerifying] = useState(false);
   const [screenSuccess, setScreenSuccess] = useState<string | null>(null);
+  const [screenInfo, setScreenInfo] = useState<string | null>(null);
+  const [canResendOtp, setCanResendOtp] = useState(true);
   const [resendCooldown, setResendCooldown] = useState(0);
 
   useEffect(() => {
@@ -42,6 +44,25 @@ export default function LoginScreen() {
     }, 1000);
     return () => clearInterval(timer);
   }, [resendCooldown]);
+
+  const navigation = useNavigation();
+
+  // Reset stale OTP / success / error state whenever LoginScreen gains focus (e.g. after logout or navigation)
+  useEffect(() => {
+    const unsubscribe = navigation.addListener('focus', () => {
+      setPhoneOtp('');
+      setPhoneOtpSent(false);
+      setScreenSuccess(null);
+      setScreenInfo(null);
+      setScreenError(null);
+      setCanResendOtp(true);
+      setResendCooldown(0);
+      setIsPhoneSending(false);
+      setIsPhoneVerifying(false);
+      setIsLoading(false);
+    });
+    return unsubscribe;
+  }, [navigation]);
 
   const [showForgotPasswordModal, setShowForgotPasswordModal] = useState(false);
   const [forgotStep, setForgotStep] = useState<1 | 2>(1);
@@ -61,6 +82,7 @@ export default function LoginScreen() {
   const [isLoading, setIsLoading] = useState(false);
   
   const setToken = useAuthStore(state => state.setToken);
+  const setTokens = useAuthStore(state => state.setTokens);
   const setUser = useAuthStore(state => state.setUser);
 
   const resolveUserRole = (rawRole?: string): 'parent' | 'individual' | 'coach' => {
@@ -72,8 +94,9 @@ export default function LoginScreen() {
 
   const processSuccessfulLogin = async (data: any, identifier: string) => {
     const realToken = data.token || data.jwt || data.access_token || (data.data && data.data.token);
+    const realRefreshToken = data.refreshToken || data.refresh_token || (data.data && (data.data.refreshToken || data.data.refresh_token));
     if (realToken) {
-      setToken(realToken);
+      setTokens(realToken, realRefreshToken);
     }
     const userObj = data.user || data.data?.user || data.coach || data.data?.coach || data.data;
     const finalRole = resolveUserRole(userObj?.role || role);
@@ -296,17 +319,83 @@ export default function LoginScreen() {
       });
 
       setIsPhoneSending(false);
-      if ((response.status === 200 || response.status === 201) && response.data?.success !== false) {
+      const resData = response.data;
+      console.log('[send-otp]', endpoint, response.status, JSON.stringify(resData));
+      const isExplicitFail = 
+        resData?.success === false ||
+        resData?.sent === false ||
+        resData?.otpSent === false ||
+        resData?.status === 'error' ||
+        resData?.status === 'fail' ||
+        resData?.status === 'deleted' ||
+        resData?.exists === false ||
+        resData?.registered === false ||
+        resData?.isRegistered === false ||
+        resData?.userExists === false ||
+        resData?.isDeleted === true ||
+        resData?.deleted === true ||
+        resData?.accountDeleted === true ||
+        resData?.data?.exists === false ||
+        resData?.data?.registered === false ||
+        resData?.data?.isRegistered === false ||
+        resData?.data?.userExists === false ||
+        resData?.data?.isDeleted === true ||
+        resData?.data?.deleted === true ||
+        resData?.data?.status === 'deleted' ||
+        resData?.data?.accountStatus === 'deleted' ||
+        resData?.user?.isDeleted === true ||
+        resData?.user?.deleted === true ||
+        (typeof resData?.message === 'string' && (
+          resData.message.toLowerCase().includes('not found') ||
+          resData.message.toLowerCase().includes('deleted') ||
+          resData.message.toLowerCase().includes('deactivated') ||
+          resData.message.toLowerCase().includes('disabled') ||
+          resData.message.toLowerCase().includes('does not exist') ||
+          resData.message.toLowerCase().includes('not registered')
+        ));
+
+      if (!isExplicitFail && (response.status === 200 || response.status === 201)) {
+        const msgStr = (resData?.message || '').toString().trim();
+        const isConfirmedActiveAccount =
+          resData?.exists === true ||
+          resData?.registered === true ||
+          resData?.isRegistered === true ||
+          resData?.data?.exists === true ||
+          resData?.data?.registered === true ||
+          resData?.data?.isRegistered === true;
+
+        const resendAllowed =
+          resData?.canResend !== false &&
+          resData?.data?.canResend !== false &&
+          resData?.resendAllowed !== false &&
+          resData?.data?.resendAllowed !== false;
+
+        setCanResendOtp(resendAllowed);
         setPhoneOtpSent(true);
-        setResendCooldown(45);
-        setScreenSuccess(`Verification code sent to +91 ${cleanPhone}. Please enter the 6-digit OTP below.`);
+        setPhoneOtp('');
+        setResendCooldown(resendAllowed ? 45 : 0);
+
+        if (isConfirmedActiveAccount) {
+          setScreenInfo(null);
+          setScreenSuccess(`Verification code sent to +91 ${cleanPhone}. Please enter the 6-digit OTP below.`);
+        } else {
+          setScreenSuccess(null);
+          setScreenInfo(
+            msgStr && msgStr.toLowerCase().includes('if')
+              ? msgStr
+              : `If an active account exists for +91 ${cleanPhone}, a verification code has been sent. Please enter it below.`
+          );
+        }
       } else {
-        const errInfo = parseAuthError(response.data, role, 'login');
+        setPhoneOtpSent(false);
+        const errInfo = parseAuthError(resData, role, 'login');
         if (errInfo.isRateLimit) setResendCooldown(60);
         setScreenError(errInfo.friendlyMessage);
       }
     } catch (sendErr: any) {
+      console.log('[send-otp error]', endpoint, sendErr?.response?.status, JSON.stringify(sendErr?.response?.data || sendErr?.message));
       setIsPhoneSending(false);
+      setPhoneOtpSent(false);
       const errInfo = parseAuthError(sendErr, role, 'login');
       if (errInfo.isRateLimit) {
         setResendCooldown(60);
@@ -315,10 +404,10 @@ export default function LoginScreen() {
     }
   };
 
-  const handleVerifyPhoneOtp = async () => {
+  const handleVerifyPhoneOtp = async (overrideOtp?: string) => {
     const cleanPhone = formatPhoneForApi(phoneNumber);
-    const cleanOtp = phoneOtp.trim();
-    if (!cleanOtp || cleanOtp.length < 4) {
+    const cleanOtp = (overrideOtp || phoneOtp).trim();
+    if (!cleanOtp || cleanOtp.length < 6) {
       setScreenError('Please enter the 6-digit verification code.');
       return;
     }
@@ -509,6 +598,23 @@ export default function LoginScreen() {
             </View>
           )}
 
+          {screenInfo && (
+            <View className="mb-6 bg-blue-50 border border-blue-200 rounded-2xl p-4 flex-row items-start shadow-sm">
+              <Ionicons name="information-circle" size={20} color="#2563EB" className="mr-2.5 mt-0.5" />
+              <View className="flex-1">
+                <Typography variant="subtitle2" weight="bold" className="font-outfit-bold text-blue-900">
+                  Check Your Messages
+                </Typography>
+                <Typography variant="caption" className="font-outfit text-blue-700 mt-0.5">
+                  {screenInfo}
+                </Typography>
+              </View>
+              <TouchableOpacity onPress={() => setScreenInfo(null)} className="p-1 -mr-1 -mt-1">
+                <Ionicons name="close" size={16} color="#2563EB" />
+              </TouchableOpacity>
+            </View>
+          )}
+
           <View className="flex-row bg-gray-200 rounded-full p-1 mb-8">
             <TouchableOpacity 
               onPress={() => {
@@ -558,7 +664,11 @@ export default function LoginScreen() {
                     placeholder="Enter 10-digit mobile number" 
                     keyboardType="phone-pad" 
                     value={phoneNumber}
-                    onChangeText={setPhoneNumber}
+                    onChangeText={(val) => {
+                      setPhoneNumber(val);
+                      if (screenError) setScreenError(null);
+                      if (screenSuccess) setScreenSuccess(null);
+                    }}
                     maxLength={10}
                   />
                   <TouchableOpacity 
@@ -594,46 +704,61 @@ export default function LoginScreen() {
                   </View>
                 </>
               ) : (
-                <View className="bg-white p-6 rounded-2xl border border-gray-100 shadow-sm">
-                  <View className="flex-row justify-between items-center mb-4">
-                    <Typography variant="subtitle2" weight="bold" color="secondary" className="font-outfit-bold">
+                <View className="bg-white p-6 rounded-3xl border border-gray-100 shadow-sm">
+                  <View className="flex-row justify-between items-center mb-3">
+                    <Typography variant="subtitle1" weight="bold" color="secondary" className="font-outfit-bold">
                       Enter Verification Code
                     </Typography>
-                    <TouchableOpacity onPress={() => setPhoneOtpSent(false)}>
+                    <TouchableOpacity 
+                      onPress={() => {
+                        setPhoneOtpSent(false);
+                        setPhoneOtp('');
+                        setScreenSuccess(null);
+                        setScreenInfo(null);
+                        setScreenError(null);
+                      }}
+                      className="px-2.5 py-1 bg-orange-50 rounded-full active:opacity-75"
+                    >
                       <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold">
                         Change Number
                       </Typography>
                     </TouchableOpacity>
                   </View>
                   <Typography variant="caption" color="muted" className="font-outfit mb-4">
-                    Sent to +91 {phoneNumber}
+                    {screenInfo ? `Enter the 6-digit code for +91 ${phoneNumber}` : `Sent via SMS to +91 ${phoneNumber}`}
                   </Typography>
-                  <TextInput 
-                    placeholder="• • • • • •" 
+
+                  <OtpInput 
                     value={phoneOtp} 
-                    onChangeText={setPhoneOtp} 
-                    keyboardType="number-pad"
-                    maxLength={6}
-                    className="text-center text-2xl tracking-[8px] font-bold h-14 bg-gray-50 rounded-xl border border-gray-200"
+                    onChange={setPhoneOtp} 
+                    onComplete={(code) => {
+                      handleVerifyPhoneOtp(code);
+                    }}
+                    autoFocus
+                    disabled={isPhoneVerifying}
+                    error={screenError ? true : false}
                   />
-                  <TouchableOpacity 
-                    onPress={handleSendPhoneOtp}
-                    disabled={isPhoneSending || resendCooldown > 0}
-                    className="mt-4 py-2 items-center"
-                  >
-                    <Typography 
-                      variant="caption" 
-                      color={resendCooldown > 0 ? "muted" : "primary"} 
-                      weight="bold" 
-                      className="font-outfit-bold"
+
+                  {canResendOtp && (
+                    <TouchableOpacity 
+                      onPress={handleSendPhoneOtp}
+                      disabled={isPhoneSending || resendCooldown > 0}
+                      className="mt-4 py-2 items-center"
                     >
-                      {isPhoneSending 
-                        ? 'Sending Code...' 
-                        : (resendCooldown > 0 
-                            ? `Resend OTP in ${resendCooldown}s` 
-                            : "Didn't receive the code? Resend OTP")}
-                    </Typography>
-                  </TouchableOpacity>
+                      <Typography 
+                        variant="caption" 
+                        color={resendCooldown > 0 ? "muted" : "primary"} 
+                        weight="bold" 
+                        className="font-outfit-bold"
+                      >
+                        {isPhoneSending 
+                          ? 'Sending Code...' 
+                          : (resendCooldown > 0 
+                              ? `Resend OTP in ${resendCooldown}s` 
+                              : "Didn't receive the code? Resend OTP")}
+                      </Typography>
+                    </TouchableOpacity>
+                  )}
                 </View>
               )
             ) : (
@@ -706,9 +831,9 @@ export default function LoginScreen() {
               ) : (
                 <Button 
                   title="Verify & Login" 
-                  disabled={phoneOtp.trim().length < 4 || isPhoneVerifying}
+                  disabled={phoneOtp.trim().length < 6 || isPhoneVerifying}
                   isLoading={isPhoneVerifying}
-                  onPress={handleVerifyPhoneOtp}
+                  onPress={() => handleVerifyPhoneOtp()}
                 />
               )
             ) : (
@@ -808,15 +933,16 @@ export default function LoginScreen() {
                 <Typography variant="caption" color="muted" className="mb-4 font-outfit">
                   Code sent to {forgotEmail}. Enter the OTP and your new password (at least 6 characters).
                 </Typography>
-                <TextInput 
-                  label="Verification Code (OTP)"
-                  placeholder="• • • • • •"
-                  keyboardType="number-pad"
-                  maxLength={6}
-                  value={forgotOtp}
-                  onChangeText={setForgotOtp}
-                  className="mb-3"
-                />
+                <View className="mb-4">
+                  <Typography variant="body2" weight="medium" className="mb-2 text-text">
+                    Verification Code (OTP)
+                  </Typography>
+                  <OtpInput
+                    value={forgotOtp}
+                    onChange={setForgotOtp}
+                    autoFocus
+                  />
+                </View>
                 <TextInput 
                   label="New Password"
                   placeholder="At least 6 characters"
@@ -839,7 +965,7 @@ export default function LoginScreen() {
                   title="Reset Password" 
                   onPress={handleResetPassword}
                   isLoading={isResettingPassword}
-                  disabled={forgotOtp.trim().length < 4 || newPassword.length < 6 || isResettingPassword}
+                  disabled={forgotOtp.trim().length < 6 || newPassword.length < 6 || isResettingPassword}
                 />
                 <TouchableOpacity 
                   onPress={handleSendForgotPasswordOtp}

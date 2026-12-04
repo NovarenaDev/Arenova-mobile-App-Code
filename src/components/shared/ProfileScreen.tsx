@@ -349,21 +349,43 @@ export default function ProfileScreen() {
     let uploadedAvatarUrl = null;
     if (avatarUri && (avatarUri.startsWith('file://') || avatarUri.startsWith('content://'))) {
       try {
-        const formData = new FormData();
-        const fileType = avatarUri.split('.').pop() || 'jpg';
-        const fileName = avatarUri.split('/').pop() || `avatar.${fileType}`;
-        
-        formData.append('avatar', {
-          uri: avatarUri,
-          name: fileName,
-          type: `image/${fileType === 'png' ? 'png' : 'jpeg'}`,
-        } as any);
+        const cleanExt = (avatarUri.split('?')[0].split('.').pop() || 'jpg').toLowerCase();
+        const mimeType = cleanExt === 'png' ? 'image/png' : (cleanExt === 'webp' ? 'image/webp' : 'image/jpeg');
+        const fileName = avatarUri.split('/').pop()?.split('?')[0] || `avatar.${cleanExt === 'png' ? 'png' : 'jpg'}`;
 
-        const uploadRes = await api.post('/users/me/avatar', formData, {
-          headers: {
-            'Content-Type': 'multipart/form-data',
-          },
-        });
+        const buildAvatarFormData = () => {
+          const fd = new FormData();
+          fd.append('avatar', {
+            uri: avatarUri,
+            name: fileName,
+            type: mimeType,
+          } as any);
+          return fd;
+        };
+
+        let uploadRes: any = null;
+        if (user?.role === 'coach') {
+          try {
+            uploadRes = await api.post('/upload/avatar', buildAvatarFormData());
+          } catch (coachErr1: any) {
+            if (coachErr1?.response?.status === 404 || coachErr1?.response?.status === 403) {
+              try {
+                uploadRes = await api.post('/coaches/my/avatar', buildAvatarFormData());
+              } catch (coachErr2: any) {
+                if (coachErr2?.response?.status === 404) {
+                  uploadRes = await api.post('/users/me/avatar', buildAvatarFormData());
+                } else {
+                  throw coachErr2;
+                }
+              }
+            } else {
+              throw coachErr1;
+            }
+          }
+        } else {
+          uploadRes = await api.post('/users/me/avatar', buildAvatarFormData());
+        }
+
         uploadedAvatarUrl = uploadRes.data?.data?.avatar || uploadRes.data?.avatar || uploadRes.data?.data?.url || uploadRes.data?.url;
       } catch (uploadErr: any) {
         setIsSaving(false);

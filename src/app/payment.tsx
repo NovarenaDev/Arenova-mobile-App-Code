@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { View, ScrollView, TouchableOpacity, Modal, ActivityIndicator } from 'react-native';
+import React, { useState, useRef } from 'react';
+import { View, ScrollView, TouchableOpacity, Modal, ActivityIndicator, AppState } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import { Ionicons } from '@expo/vector-icons';
@@ -8,6 +8,7 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { api, RAZORPAY_KEY_ID } from '@/services/api';
 import { queryClient } from '@/services/queryClient';
 import { useAuthStore, showThemedModal } from '@/store';
+import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
 
 export default function PaymentScreen() {
   const insets = useSafeAreaInsets();
@@ -17,6 +18,57 @@ export default function PaymentScreen() {
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<'standard' | 'upi_id' | 'qr'>('standard');
   const [upiId, setUpiId] = useState('');
   const [upiError, setUpiError] = useState<string | null>(null);
+  const [agreedToTerms, setAgreedToTerms] = useState(true);
+  const [idempotencyKey] = useState(() => `ord_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`);
+  const [holdInfo, setHoldInfo] = useState<{ holdId?: string; orderId?: string; status?: string; expiresAt?: string } | null>(null);
+  const [holdSecondsLeft, setHoldSecondsLeft] = useState<number | null>(null);
+  const payInFlightRef = useRef(false);
+
+  const recoverOrderAttempt = async (orderOrHoldId: string) => {
+    try {
+      const res = await api.get(`/v2/bookings/orders/${encodeURIComponent(orderOrHoldId)}`);
+      const orderData = res.data?.data || res.data;
+      if (!orderData) return null;
+      setHoldInfo((prev) => ({
+        ...prev,
+        holdId: orderData.holdId || prev?.holdId,
+        orderId: orderData.orderId || prev?.orderId,
+        status: orderData.status || prev?.status,
+        expiresAt: orderData.expiresAt || prev?.expiresAt,
+      }));
+      if (orderData.status === 'CONFIRMED' && orderData.bookingId) {
+        setIsRazorpayModalVisible(false);
+        router.push({
+          pathname: '/booking-confirmed',
+          params: {
+            bookingId: orderData.bookingId,
+            coachName: coachName || 'Coach',
+            studentName: studentName || 'Attendee',
+            sport: coachSport || 'Sports',
+            sessionTitle: sessionTitle || `${coachSport || 'Sports'} Coaching`,
+            date: date || 'Scheduled Date',
+            time: time || 'Time TBD',
+            location: location || '',
+            amount: computedTotal.toString(),
+          }
+        });
+        return orderData;
+      }
+      if (orderData.status === 'RECONCILIATION_REQUIRED') {
+        setIsRazorpayModalVisible(false);
+        showThemedModal({
+          title: 'Payment Under Review',
+          message: `Your payment is being reconciled automatically. Reference: ${orderData.orderId || orderOrHoldId}`,
+          variant: 'warning',
+          iconName: 'time-outline',
+          confirmText: 'OK'
+        });
+      }
+      return orderData;
+    } catch {
+      return null;
+    }
+  };
 
   React.useEffect(() => {
     if (user?.role === 'coach') {
@@ -34,6 +86,10 @@ export default function PaymentScreen() {
 
   const { 
     slotId, 
+    occurrenceId,
+    participantId,
+    lat,
+    lng,
     childId, 
     childIds,
     attendeeCount,
@@ -46,9 +102,24 @@ export default function PaymentScreen() {
     coachSport,
     sessionTitle,
     location,
-    totalAmount 
+    totalAmount,
+    venueId,
+    venueConfirmed,
+    venueName,
+    venueCity,
+    coachExperience,
+    coachRating,
+    coachReviews,
+    unitPrice,
+    sessionType,
   } = useLocalSearchParams<{ 
     slotId?: string; 
+    occurrenceId?: string;
+    venueId?: string;
+    venueConfirmed?: string;
+    participantId?: string;
+    lat?: string;
+    lng?: string;
     childId?: string; 
     childIds?: string;
     attendeeCount?: string;
@@ -62,13 +133,55 @@ export default function PaymentScreen() {
     sessionTitle?: string;
     location?: string;
     totalAmount?: string;
+    venueName?: string;
+    venueCity?: string;
+    coachExperience?: string;
+    coachRating?: string;
+    coachReviews?: string;
+    unitPrice?: string;
+    sessionType?: string;
   }>();
 
-  const sessionFee = Number(totalAmount || price || 0);
+  const [isVenueConfirmed, setIsVenueConfirmed] = useState(
+    () => venueConfirmed === 'true' || Boolean(occurrenceId)
+  );
+  const hasValidVenue = Boolean((venueName && venueName.trim().length > 0) || (location && location.trim().length > 0));
+
+  React.useEffect(() => {
+    if (!occurrenceId || (!holdInfo?.orderId && !holdInfo?.holdId)) return;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        const lookupId = holdInfo.orderId || holdInfo.holdId;
+        if (lookupId) {
+          recoverOrderAttempt(lookupId).catch(() => {});
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [occurrenceId, holdInfo?.orderId, holdInfo?.holdId]);
+
+  React.useEffect(() => {
+    if (!holdInfo?.expiresAt) {
+      setHoldSecondsLeft(null);
+      return;
+    }
+    const updateTimer = () => {
+      const diff = Math.max(0, Math.floor((new Date(holdInfo.expiresAt!).getTime() - Date.now()) / 1000));
+      setHoldSecondsLeft(diff);
+    };
+    updateTimer();
+    const t = setInterval(updateTimer, 1000);
+    return () => clearInterval(t);
+  }, [holdInfo?.expiresAt]);
+
+  const parsedAttendees = Math.max(Number(attendeeCount || 1), 1);
+  const parsedUnitPrice = Number(unitPrice || price || 0);
+  const sessionFee = Number(totalAmount || (parsedUnitPrice * parsedAttendees) || 0);
   const computedTotal = sessionFee;
 
   const handlePayment = async () => {
-    if (!slotId) {
+    if (payInFlightRef.current) return;
+    if (!slotId && !occurrenceId) {
       showThemedModal({
         title: 'Slot Error',
         message: 'Invalid slot information. Please re-select your slot to continue.',
@@ -95,9 +208,96 @@ export default function PaymentScreen() {
       }
     }
 
+    payInFlightRef.current = true;
     setIsProcessing(true);
 
     try {
+      if (occurrenceId) {
+        if (holdInfo?.orderId) {
+          try {
+            const checkRes = await api.get(`/v2/bookings/orders/${holdInfo.orderId}`);
+            const checkData = checkRes.data?.data || checkRes.data;
+            if (checkData?.status === 'CONFIRMED' && checkData?.bookingId) {
+              setIsProcessing(false);
+              router.push({
+                pathname: '/booking-confirmed',
+                params: {
+                  bookingId: checkData.bookingId,
+                  coachName: coachName || 'Coach',
+                  studentName: studentName || 'Attendee',
+                  sport: coachSport || 'Sports',
+                  sessionTitle: sessionTitle || `${coachSport || 'Sports'} Coaching`,
+                  date: date || 'Scheduled Date',
+                  time: time || 'Time TBD',
+                  location: location || '',
+                  amount: computedTotal.toString(),
+                }
+              });
+              return;
+            }
+          } catch (_) {}
+        }
+
+        const v2OrderPayload: any = {
+          occurrenceId,
+          coachId: coachId || '',
+          participantId: participantId || childId || user?.id || '',
+          idempotencyKey,
+        };
+        if (lat && lng) {
+          v2OrderPayload.lat = Number(lat);
+          v2OrderPayload.lng = Number(lng);
+        }
+
+        const orderRes = await api.post('/v2/bookings/orders', v2OrderPayload);
+        const orderData = orderRes.data?.data || orderRes.data;
+        setHoldInfo({
+          holdId: orderData.holdId,
+          orderId: orderData.orderId,
+          status: orderData.status,
+          expiresAt: orderData.expiresAt,
+        });
+
+        if (orderData?.payable === false) {
+          setIsProcessing(false);
+          if (orderData?.bookingId) {
+            router.push({
+              pathname: '/booking-confirmed',
+              params: {
+                bookingId: orderData.bookingId,
+                coachName: coachName || 'Coach',
+                studentName: studentName || 'Attendee',
+                sport: coachSport || 'Sports',
+                sessionTitle: sessionTitle || `${coachSport || 'Sports'} Coaching`,
+                date: date || 'Scheduled Date',
+                time: time || 'Time TBD',
+                location: location || '',
+                amount: computedTotal.toString(),
+              }
+            });
+          } else {
+            showThemedModal({
+              title: 'Reservation Status',
+              message: orderData?.message || 'This reservation is currently pending confirmation.',
+              variant: 'primary',
+              iconName: 'time-outline',
+              confirmText: 'OK'
+            });
+          }
+          return;
+        }
+
+        setRazorpayOrder({
+          orderId: orderData.orderId,
+          amount: orderData.amountPaise || Math.round(computedTotal * 100),
+          keyId: orderData.gatewayKeyId || RAZORPAY_KEY_ID,
+          currency: orderData.currency || 'INR',
+        });
+        setIsRazorpayModalVisible(true);
+        setIsProcessing(false);
+        payInFlightRef.current = false;
+        return;
+      }
       const orderPayload: any = { 
         slotId,
         amount: computedTotal
@@ -118,7 +318,7 @@ export default function PaymentScreen() {
       const orderRes = await api.post('/bookings/create-order', orderPayload);
       const orderData = orderRes.data?.data || orderRes.data;
       const orderId = orderData.orderId || orderData.id || `order_${Date.now()}`;
-      const amountPaise = orderData.amountInPaise || orderData.amount || Math.round(computedTotal * 100);
+      const amountPaise = orderData.amountPaise || orderData.amountInPaise || orderData.amount || Math.round(computedTotal * 100);
       const keyId = orderData.gatewayKeyId || orderData.keyId || RAZORPAY_KEY_ID;
       const currency = orderData.currency || 'INR';
 
@@ -130,9 +330,11 @@ export default function PaymentScreen() {
       });
       setIsRazorpayModalVisible(true);
       setIsProcessing(false);
+      payInFlightRef.current = false;
     } catch (err: any) {
+      payInFlightRef.current = false;
       setIsProcessing(false);
-      const serverMsg = err.response?.data?.message || err.message || 'Could not initialize payment order.';
+      const serverMsg = getFriendlyApiErrorMessage(err, 'Could not initialize payment order.');
       showThemedModal({
         title: 'Payment Order Error',
         message: serverMsg,
@@ -150,6 +352,48 @@ export default function PaymentScreen() {
       if (data.status === 'success') {
         setIsRazorpayModalVisible(false);
         setIsProcessing(true);
+
+        if (occurrenceId) {
+          const v2VerifyRes = await api.post('/v2/bookings/verify-payment', {
+            razorpay_order_id: data.razorpay_order_id || razorpayOrder?.orderId,
+            razorpay_payment_id: data.razorpay_payment_id,
+            razorpay_signature: data.razorpay_signature,
+          });
+          let v2Data = v2VerifyRes.data?.data || v2VerifyRes.data;
+          let resolvedBookingId = v2Data?.bookingId || v2Data?._id || v2Data?.id || '';
+
+          if (!resolvedBookingId && (razorpayOrder?.orderId || holdInfo?.orderId)) {
+            try {
+              const recRes = await api.get(`/v2/bookings/orders/${razorpayOrder?.orderId || holdInfo?.orderId}`);
+              const recData = recRes.data?.data || recRes.data;
+              resolvedBookingId = recData?.bookingId || recData?._id || '';
+            } catch (_) {}
+          }
+
+          queryClient.invalidateQueries({ queryKey: ['myBookings'] });
+          queryClient.invalidateQueries({ queryKey: ['playerBookings'] });
+          queryClient.invalidateQueries({ queryKey: ['parentBookings'] });
+          queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
+          queryClient.invalidateQueries({ queryKey: ['venueSlotsV2'] });
+          setIsProcessing(false);
+
+          router.push({
+            pathname: '/booking-confirmed',
+            params: {
+              bookingId: resolvedBookingId,
+              coachName: coachName || 'Coach',
+              studentName: studentName || 'Attendee',
+              sport: coachSport || 'Sports',
+              sessionTitle: sessionTitle || `${coachSport || 'Sports'} Coaching`,
+              date: date || 'Scheduled Date',
+              time: time || 'Time TBD',
+              location: location || '',
+              amount: computedTotal.toString(),
+              txnId: data.razorpay_payment_id
+            }
+          });
+          return;
+        }
 
         const verifyPayload: any = {
           slotId: slotId,
@@ -219,7 +463,7 @@ export default function PaymentScreen() {
     } catch (err: any) {
       setIsRazorpayModalVisible(false);
       setIsProcessing(false);
-      const errorMsg = err?.response?.data?.message || err?.message || 'An error occurred during payment processing.';
+      const errorMsg = getFriendlyApiErrorMessage(err, 'An error occurred during payment processing.');
       showThemedModal({
         title: 'Payment Error',
         message: errorMsg,
@@ -535,121 +779,252 @@ export default function PaymentScreen() {
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-[#EEF3F9]" edges={['top']}>
-      <View className="px-4 py-4 flex-row justify-between items-center bg-white border-b border-gray-100 shadow-sm z-10">
-        <TouchableOpacity onPress={() => router.back()} className="p-2 -ml-2">
-          <Ionicons name="arrow-back" size={24} color="#0F2C59" />
-        </TouchableOpacity>
-        <Typography variant="h2" color="secondary" weight="bold" className="font-outfit-bold">
-          Checkout
-        </Typography>
-        <View style={{ width: 40 }} />
-      </View>
-
-      <ScrollView showsVerticalScrollIndicator={false} className="flex-1 px-4 pt-6" contentContainerStyle={{ flexGrow: 1, paddingBottom: Math.max(insets.bottom + 80, 100) }}>
-        
-        <View className="bg-white rounded-2xl p-5 mb-5 shadow-sm border border-gray-50">
-          <Typography variant="subtitle1" color="secondary" weight="bold" className="mb-3 font-outfit-bold">
-            Booking Details
+    <View className="flex-1 bg-[#EEF3F9]">
+      {/* Dark Navy Header + 3-Step Checkout Stepper */}
+      <View style={{ backgroundColor: '#0B1E3D', paddingTop: insets.top + 6, paddingBottom: 16 }} className="px-4">
+        <View className="flex-row items-center justify-between mb-3.5">
+          <TouchableOpacity onPress={() => router.back()} className="p-2 -ml-2">
+            <Ionicons name="arrow-back" size={24} color="#FFFFFF" />
+          </TouchableOpacity>
+          <Typography variant="h2" color="white" weight="bold" className="font-outfit-bold text-[18px]">
+            Checkout
           </Typography>
-          <View className="flex-row items-center mb-3">
-            <View className="w-10 h-10 rounded-full bg-emerald-100 items-center justify-center mr-3">
-              <Ionicons name="people" size={20} color="#059669" />
+          <View style={{ width: 36 }} />
+        </View>
+
+        <View className="flex-row items-center justify-center px-2">
+          <View className="flex-row items-center">
+            <View className="w-5 h-5 rounded-full bg-[#FF5100] items-center justify-center mr-1.5">
+              <Ionicons name="checkmark" size={12} color="#FFFFFF" />
             </View>
-            <View className="flex-1">
-              <Typography variant="body2" color="secondary" weight="bold" className="font-outfit-bold">
-                {studentName || 'Attendee'}
-              </Typography>
-              <Typography variant="caption" color="muted" className="font-outfit">
-                Coach {coachName || 'Coach'} • {coachSport || 'Sports'}
-              </Typography>
-            </View>
-          </View>
-          <View className="flex-row items-center pt-3 border-t border-gray-100">
-            <Ionicons name="calendar-outline" size={16} color="#FF5100" style={{ marginRight: 6 }} />
-            <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold mr-4">
-              {date || 'Scheduled Date'}
+            <Typography variant="caption" color="white" weight="semibold" className="font-outfit-semibold text-[11px]">
+              Select Session
             </Typography>
-            <Ionicons name="time-outline" size={16} color="#FF5100" style={{ marginRight: 6 }} />
-            <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold">
-              {time || 'Scheduled Time'}
+          </View>
+          <View className="w-6 h-[1.5px] bg-[#FF5100] mx-2" />
+          <View className="flex-row items-center">
+            <View className="w-5 h-5 rounded-full bg-[#FF5100] items-center justify-center mr-1.5">
+              <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[10px]">
+                2
+              </Typography>
+            </View>
+            <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[11px]">
+              Checkout
+            </Typography>
+          </View>
+          <View className="w-6 h-[1.5px] bg-white/25 mx-2" />
+          <View className="flex-row items-center">
+            <View className="w-5 h-5 rounded-full border border-white/40 items-center justify-center mr-1.5">
+              <Typography variant="caption" color="white" className="font-outfit text-[10px] text-white/70">
+                3
+              </Typography>
+            </View>
+            <Typography variant="caption" color="white" className="font-outfit text-[11px] text-white/65">
+              Confirmation
             </Typography>
           </View>
         </View>
-        
-        <View className="bg-white rounded-2xl p-5 mb-6 shadow-sm border border-gray-50">
-          <Typography variant="subtitle1" color="secondary" weight="bold" className="mb-4 font-outfit-bold">
-            Select Payment Method
-          </Typography>
+      </View>
 
-          {/* Option 1: Standard Razorpay (UPI Apps, Cards, NetBanking on this phone) */}
+      <ScrollView showsVerticalScrollIndicator={false} className="flex-1 px-4 pt-4" contentContainerStyle={{ flexGrow: 1, paddingBottom: Math.max(insets.bottom + 115, 135) }}>
+        {holdSecondsLeft !== null && (
+          <View className="bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-3.5 flex-row items-center justify-between">
+            <View className="flex-row items-center flex-1 mr-2">
+              <Ionicons name="time-outline" size={18} color="#D97706" />
+              <Typography variant="caption" className="text-amber-900 font-outfit-semibold text-[12px] ml-2">
+                {holdSecondsLeft > 0
+                  ? `Slot reserved — complete payment in ${Math.floor(holdSecondsLeft / 60)}:${String(holdSecondsLeft % 60).padStart(2, '0')}`
+                  : 'Reservation hold expired — checking latest order status...'}
+              </Typography>
+            </View>
+          </View>
+        )}
+
+        {/* Booking Summary Card */}
+        <View className="bg-white rounded-2xl p-4 mb-3.5 shadow-sm border border-gray-100">
+          <View className="flex-row items-center mb-3">
+            <Ionicons name="calendar-outline" size={17} color="#0F2C59" />
+            <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold text-[15px] ml-1.5">
+              Booking Summary
+            </Typography>
+          </View>
+
+          <View className="flex-row items-center pb-3 border-b border-gray-100">
+            <View className="w-12 h-12 rounded-2xl bg-[#0B1E3D] items-center justify-center mr-3">
+              <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold text-[16px]">
+                {(coachName || 'C').charAt(0).toUpperCase()}
+              </Typography>
+            </View>
+            <View className="flex-1 mr-2">
+              <View className="flex-row items-center">
+                <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px] mr-1" numberOfLines={1}>
+                  {coachName || 'Coach'}
+                </Typography>
+                <Ionicons name="checkmark-circle" size={14} color="#2563EB" />
+              </View>
+              <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+                {coachSport || 'Sports'} Coach
+              </Typography>
+              <View className="flex-row items-center mt-0.5">
+                <Ionicons name="star" size={11} color="#FACC15" />
+                <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[10px] ml-1">
+                  {coachRating || 'New'}{Number(coachReviews || 0) > 0 ? ` (${coachReviews} Reviews)` : ''}
+                </Typography>
+              </View>
+            </View>
+            <View className="items-end">
+              <View className="bg-[#FFF0E6] px-2.5 py-1 rounded-full mb-1">
+                <Typography variant="caption" weight="bold" className="font-outfit-bold text-[10px]" style={{ color: '#FF5100' }}>
+                  {coachSport || 'Sports'}
+                </Typography>
+              </View>
+              <Typography variant="caption" color="muted" className="font-outfit text-[10px]">
+                {coachExperience || 'Verified Coach'}
+              </Typography>
+            </View>
+          </View>
+
+          {/* Venue Row */}
+          <View className="py-3 border-b border-gray-100">
+            <View className="flex-row items-center">
+              <View className="w-11 h-11 rounded-xl mr-3 items-center justify-center bg-[#FFF0E6] border border-orange-100">
+                <Ionicons name="location" size={20} color="#FF5100" />
+              </View>
+              <View className="flex-1 mr-2">
+                <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[13px]" numberOfLines={1}>
+                  {venueName || location || 'Venue Not Selected'}
+                </Typography>
+                <View className="flex-row items-center mt-0.5">
+                  <Ionicons name="navigate-outline" size={12} color="#64748B" />
+                  <Typography variant="caption" color="muted" className="font-outfit text-[11px] ml-1" numberOfLines={1}>
+                    {venueCity || location || 'Please go back and select a venue'}
+                  </Typography>
+                </View>
+              </View>
+              {hasValidVenue && (
+                <TouchableOpacity
+                  onPress={() => setIsVenueConfirmed((prev) => !prev)}
+                  className={`px-2.5 py-1.5 rounded-full flex-row items-center border ${
+                    isVenueConfirmed ? 'bg-emerald-50 border-emerald-200' : 'bg-[#FFF8F4] border-[#FF5100]'
+                  }`}
+                >
+                  <Ionicons
+                    name={isVenueConfirmed ? 'checkmark-circle' : 'alert-circle-outline'}
+                    size={13}
+                    color={isVenueConfirmed ? '#059669' : '#FF5100'}
+                  />
+                  <Typography
+                    variant="caption"
+                    weight="bold"
+                    className="font-outfit-bold text-[10px] ml-1"
+                    style={{ color: isVenueConfirmed ? '#065F46' : '#FF5100' }}
+                  >
+                    {isVenueConfirmed ? 'Venue Confirmed' : 'Confirm Venue'}
+                  </Typography>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+
+          {/* Date, Time & Attendee */}
+          <View className="pt-3 flex-row items-center justify-between mb-2">
+            <View className="flex-row items-center">
+              <Ionicons name="calendar-outline" size={14} color="#0F2C59" />
+              <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-[12px] ml-1.5">
+                {date || 'Scheduled Date'}
+              </Typography>
+            </View>
+            <View className="flex-row items-center">
+              <Ionicons name="time-outline" size={14} color="#0F2C59" />
+              <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-[12px] ml-1.5">
+                {time || 'Scheduled Time'}
+              </Typography>
+            </View>
+          </View>
+          <View className="flex-row items-center pt-1">
+            <Ionicons name="people-outline" size={14} color="#0F2C59" />
+            <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-[12px] ml-1.5">
+              Attendee: {studentName || 'Player'}
+            </Typography>
+          </View>
+        </View>
+
+        {/* Select Payment Method */}
+        <View className="bg-white rounded-2xl p-4 mb-3.5 shadow-sm border border-gray-100">
+          <View className="flex-row items-center mb-3">
+            <Ionicons name="wallet-outline" size={17} color="#0F2C59" />
+            <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold text-[15px] ml-1.5">
+              Select Payment Method
+            </Typography>
+          </View>
+
+          {/* Option 1: Online Payment (Razorpay) */}
           <TouchableOpacity 
             onPress={() => setSelectedPaymentMethod('standard')}
             activeOpacity={0.8}
-            className={`p-4 rounded-2xl border-2 mb-3 ${
-              selectedPaymentMethod === 'standard' ? 'bg-orange-50/50 border-primary' : 'bg-white border-gray-200'
+            className={`p-3.5 rounded-2xl border mb-2.5 ${
+              selectedPaymentMethod === 'standard' ? 'bg-[#FFF8F4] border-[#FF5100]' : 'bg-white border-gray-200'
             }`}
           >
             <View className="flex-row items-center justify-between">
               <View className="flex-row items-center flex-1 mr-3">
-                <View className={`w-10 h-10 rounded-full items-center justify-center mr-3 ${
-                  selectedPaymentMethod === 'standard' ? 'bg-orange-100' : 'bg-gray-100'
-                }`}>
-                  <Ionicons name="card" size={20} color={selectedPaymentMethod === 'standard' ? '#FF5100' : '#6B7280'} />
+                <View className="w-10 h-10 rounded-xl bg-blue-50 items-center justify-center mr-3">
+                  <Ionicons name="card" size={20} color="#0F2C59" />
                 </View>
                 <View className="flex-1">
-                  <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold">
-                    UPI Apps & Cards (This Phone)
+                  <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[13px]">
+                    Online Payment (Razorpay)
                   </Typography>
-                  <Typography variant="caption" color="muted" className="font-outfit text-xs">
-                    Google Pay, PhonePe, Cards & NetBanking on this phone
+                  <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+                    Cards, UPI, NetBanking, Wallets
                   </Typography>
+                  <View className="flex-row items-center mt-0.5">
+                    <Ionicons name="shield-checkmark" size={11} color="#10B981" />
+                    <Typography variant="caption" className="text-emerald-700 font-outfit text-[10px] ml-1">
+                      Secured by Razorpay
+                    </Typography>
+                  </View>
                 </View>
               </View>
-              <View className={`w-6 h-6 rounded-full items-center justify-center ${
-                selectedPaymentMethod === 'standard' ? 'bg-primary' : 'border border-gray-300'
+              <View className={`w-5 h-5 rounded-full items-center justify-center ${
+                selectedPaymentMethod === 'standard' ? 'bg-[#FF5100]' : 'border border-gray-300'
               }`}>
-                {selectedPaymentMethod === 'standard' && <Ionicons name="checkmark" size={14} color="white" />}
+                {selectedPaymentMethod === 'standard' && <Ionicons name="checkmark" size={12} color="white" />}
               </View>
             </View>
           </TouchableOpacity>
 
-          {/* Option 2: Enter UPI ID (Pay from other phone / device) */}
+          {/* Option 2: UPI ID */}
           <TouchableOpacity 
             onPress={() => setSelectedPaymentMethod('upi_id')}
             activeOpacity={0.8}
-            className={`p-4 rounded-2xl border-2 mb-3 ${
-              selectedPaymentMethod === 'upi_id' ? 'bg-orange-50/50 border-primary' : 'bg-white border-gray-200'
+            className={`p-3.5 rounded-2xl border mb-2.5 ${
+              selectedPaymentMethod === 'upi_id' ? 'bg-[#FFF8F4] border-[#FF5100]' : 'bg-white border-gray-200'
             }`}
           >
             <View className="flex-row items-center justify-between">
               <View className="flex-row items-center flex-1 mr-3">
-                <View className={`w-10 h-10 rounded-full items-center justify-center mr-3 ${
-                  selectedPaymentMethod === 'upi_id' ? 'bg-orange-100' : 'bg-gray-100'
-                }`}>
-                  <Ionicons name="at" size={20} color={selectedPaymentMethod === 'upi_id' ? '#FF5100' : '#6B7280'} />
+                <View className="w-10 h-10 rounded-xl bg-orange-50 items-center justify-center mr-3">
+                  <Ionicons name="at" size={20} color="#FF5100" />
                 </View>
                 <View className="flex-1">
-                  <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold">
-                    Enter UPI ID / VPA
+                  <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[13px]">
+                    UPI
                   </Typography>
-                  <Typography variant="caption" color="muted" className="font-outfit text-xs">
-                    Send payment request to any UPI app on another device
+                  <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+                    Pay with any UPI ID / app
                   </Typography>
                 </View>
               </View>
-              <View className={`w-6 h-6 rounded-full items-center justify-center ${
-                selectedPaymentMethod === 'upi_id' ? 'bg-primary' : 'border border-gray-300'
+              <View className={`w-5 h-5 rounded-full items-center justify-center ${
+                selectedPaymentMethod === 'upi_id' ? 'bg-[#FF5100]' : 'border border-gray-300'
               }`}>
-                {selectedPaymentMethod === 'upi_id' && <Ionicons name="checkmark" size={14} color="white" />}
+                {selectedPaymentMethod === 'upi_id' && <Ionicons name="checkmark" size={12} color="white" />}
               </View>
             </View>
 
             {selectedPaymentMethod === 'upi_id' && (
-              <View className="mt-4 pt-3 border-t border-orange-100">
-                <Typography variant="body2" weight="medium" color="secondary" className="font-outfit-medium mb-1.5 text-xs">
-                  Enter UPI ID (e.g. mobile@upi, name@okhdfcbank)
-                </Typography>
+              <View className="mt-3 pt-3 border-t border-orange-100">
                 <TextInput
                   placeholder="yourname@okhdfcbank"
                   value={upiId}
@@ -663,9 +1038,7 @@ export default function PaymentScreen() {
                   leftIcon={<Ionicons name="at-circle-outline" size={20} color="#FF5100" />}
                   error={upiError || undefined}
                 />
-                
-                {/* Quick Suffix Chips */}
-                <View className="flex-row flex-wrap gap-1.5 -mt-2 mb-3">
+                <View className="flex-row flex-wrap gap-1.5 -mt-2 mb-2">
                   {['@okhdfcbank', '@oksbi', '@paytm', '@ybl', '@upi'].map((suffix) => (
                     <TouchableOpacity
                       key={suffix}
@@ -674,7 +1047,7 @@ export default function PaymentScreen() {
                         setUpiId((base || 'username') + suffix);
                         if (upiError) setUpiError(null);
                       }}
-                      className="bg-white border border-gray-200 px-2.5 py-1 rounded-full shadow-2xs"
+                      className="bg-white border border-gray-200 px-2.5 py-1 rounded-full"
                     >
                       <Typography variant="caption" color="primary" weight="semibold" className="text-[11px] font-outfit-semibold">
                         {suffix}
@@ -682,93 +1055,137 @@ export default function PaymentScreen() {
                     </TouchableOpacity>
                   ))}
                 </View>
-
-                <View className="flex-row items-center bg-blue-50/80 p-2.5 rounded-xl border border-blue-100">
-                  <Ionicons name="information-circle" size={18} color="#2563EB" style={{ marginRight: 6 }} />
-                  <Typography variant="caption" color="secondary" className="font-outfit text-[11px] flex-1">
-                    A payment request will be sent to this UPI ID. Approve it on your other phone to complete payment.
-                  </Typography>
-                </View>
               </View>
             )}
           </TouchableOpacity>
 
-          {/* Option 3: Scan QR Code (Pay with another phone) */}
+          {/* Option 3: Scan QR Code */}
           <TouchableOpacity 
             onPress={() => setSelectedPaymentMethod('qr')}
             activeOpacity={0.8}
-            className={`p-4 rounded-2xl border-2 mb-4 ${
-              selectedPaymentMethod === 'qr' ? 'bg-orange-50/50 border-primary' : 'bg-white border-gray-200'
+            className={`p-3.5 rounded-2xl border ${
+              selectedPaymentMethod === 'qr' ? 'bg-[#FFF8F4] border-[#FF5100]' : 'bg-white border-gray-200'
             }`}
           >
             <View className="flex-row items-center justify-between">
               <View className="flex-row items-center flex-1 mr-3">
-                <View className={`w-10 h-10 rounded-full items-center justify-center mr-3 ${
-                  selectedPaymentMethod === 'qr' ? 'bg-orange-100' : 'bg-gray-100'
-                }`}>
-                  <Ionicons name="qr-code" size={20} color={selectedPaymentMethod === 'qr' ? '#FF5100' : '#6B7280'} />
+                <View className="w-10 h-10 rounded-xl bg-emerald-50 items-center justify-center mr-3">
+                  <Ionicons name="qr-code" size={20} color="#059669" />
                 </View>
                 <View className="flex-1">
-                  <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold">
-                    Scan & Pay with QR Code
+                  <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[13px]">
+                    Scan QR Code
                   </Typography>
-                  <Typography variant="caption" color="muted" className="font-outfit text-xs">
-                    Display QR code to scan with any UPI app on another phone
+                  <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+                    Pay by scanning from another device
                   </Typography>
                 </View>
               </View>
-              <View className={`w-6 h-6 rounded-full items-center justify-center ${
-                selectedPaymentMethod === 'qr' ? 'bg-primary' : 'border border-gray-300'
+              <View className={`w-5 h-5 rounded-full items-center justify-center ${
+                selectedPaymentMethod === 'qr' ? 'bg-[#FF5100]' : 'border border-gray-300'
               }`}>
-                {selectedPaymentMethod === 'qr' && <Ionicons name="checkmark" size={14} color="white" />}
+                {selectedPaymentMethod === 'qr' && <Ionicons name="checkmark" size={12} color="white" />}
               </View>
             </View>
-
-            {selectedPaymentMethod === 'qr' && (
-              <View className="mt-3 pt-3 border-t border-orange-100">
-                <View className="flex-row items-center bg-emerald-50 p-2.5 rounded-xl border border-emerald-100">
-                  <Ionicons name="scan-circle" size={20} color="#059669" style={{ marginRight: 6 }} />
-                  <Typography variant="caption" color="secondary" className="font-outfit text-[11px] flex-1">
-                    Razorpay will display a live QR code on this screen. Open Google Pay, PhonePe, Paytm or BHIM on your other device and scan to pay.
-                  </Typography>
-                </View>
-              </View>
-            )}
           </TouchableOpacity>
-
-          <Typography variant="caption" color="muted" className="font-outfit text-center">
-            Secured 256-bit encrypted payments powered by Razorpay.
-          </Typography>
         </View>
 
-        <View className="bg-white rounded-2xl p-5 mb-8 shadow-sm border border-gray-50">
-          <Typography variant="subtitle1" color="secondary" weight="bold" className="mb-4 font-outfit-bold">
-            Order Summary
-          </Typography>
+        {/* Order Summary */}
+        <View className="bg-white rounded-2xl p-4 mb-3.5 shadow-sm border border-gray-100">
+          <View className="flex-row items-center mb-3">
+            <Ionicons name="receipt-outline" size={17} color="#0F2C59" />
+            <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold text-[15px] ml-1.5">
+              Order Summary
+            </Typography>
+          </View>
+          <View className="flex-row justify-between items-center mb-2">
+            <Typography variant="body2" color="text" className="font-outfit text-[13px]">
+              {sessionType === 'group' ? `Group Session (${parsedAttendees} ${parsedAttendees === 1 ? 'Player' : 'Players'})` : 'Individual 1-on-1 Session'}
+            </Typography>
+            <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px]">
+              {parsedAttendees > 1 && parsedUnitPrice > 0 ? `₹${parsedUnitPrice} × ${parsedAttendees} = ₹${computedTotal}` : `₹${computedTotal}`}
+            </Typography>
+          </View>
           <View className="flex-row justify-between items-center mb-3">
-            <Typography variant="body2" color="text" className="font-outfit">Coaching Session</Typography>
-            <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold">₹{computedTotal}</Typography>
+            <Typography variant="body2" color="text" className="font-outfit text-[13px]">Platform Fee & Taxes</Typography>
+            <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px]">Included</Typography>
           </View>
-          <View className="flex-row justify-between items-center pt-3 border-t border-gray-100 mt-2">
-            <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold">Total Amount</Typography>
-            <Typography variant="subtitle1" color="primary" weight="bold" className="font-outfit-bold">₹{computedTotal}</Typography>
+          <View className="bg-[#FFF8F4] rounded-xl px-3.5 py-2.5 flex-row justify-between items-center border border-orange-100">
+            <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold text-[15px]">
+              Total Payable
+            </Typography>
+            <Typography variant="h3" weight="bold" className="font-outfit-bold text-[18px]" style={{ color: '#FF5100' }}>
+              ₹{computedTotal}
+            </Typography>
           </View>
         </View>
 
+        {/* Terms Checkbox */}
+        <TouchableOpacity
+          onPress={() => setAgreedToTerms(!agreedToTerms)}
+          activeOpacity={0.8}
+          className="flex-row items-center px-1 mb-4"
+        >
+          <View
+            className={`w-5 h-5 rounded-md items-center justify-center mr-2.5 ${
+              agreedToTerms ? 'bg-[#FF5100]' : 'border border-gray-300 bg-white'
+            }`}
+          >
+            {agreedToTerms && <Ionicons name="checkmark" size={13} color="#FFFFFF" />}
+          </View>
+          <Typography variant="caption" color="secondary" className="font-outfit text-[12px] flex-1">
+            I agree to the{' '}
+            <Typography variant="caption" weight="bold" className="underline text-[#0F2C59] font-outfit-bold text-[12px]">
+              Cancellation Policy & Terms and Conditions
+            </Typography>
+          </Typography>
+        </TouchableOpacity>
       </ScrollView>
 
-      <View style={{ position: 'absolute', bottom: 0, width: '100%', backgroundColor: '#ffffff', padding: 16, borderTopWidth: 1, borderTopColor: '#f3f4f6', paddingBottom: Math.max(insets.bottom + 16, 32), zIndex: 20 }}>
-        <Button 
-          title={
-            selectedPaymentMethod === 'qr'
-              ? `Show QR Code to Pay (₹${computedTotal})`
-              : selectedPaymentMethod === 'upi_id'
-              ? `Send Payment Request (₹${computedTotal})`
-              : `Pay Now (₹${computedTotal})`
-          }
+      {/* Sticky Bottom Pay CTA */}
+      <View
+        style={{
+          position: 'absolute',
+          bottom: 0,
+          width: '100%',
+          backgroundColor: '#FFFFFF',
+          paddingHorizontal: 16,
+          paddingTop: 12,
+          paddingBottom: Math.max(insets.bottom + 12, 20),
+          borderTopWidth: 1,
+          borderTopColor: '#F3F4F6',
+          zIndex: 20,
+        }}
+      >
+        <TouchableOpacity
+          disabled={isProcessing || !agreedToTerms || !hasValidVenue || !isVenueConfirmed}
           onPress={handlePayment}
-          isLoading={isProcessing}
-        />
+          activeOpacity={0.88}
+          className={`rounded-full py-3.5 flex-row items-center justify-center shadow-md ${
+            agreedToTerms && hasValidVenue && isVenueConfirmed ? 'bg-[#FF5100]' : 'bg-gray-300'
+          }`}
+        >
+          {isProcessing ? (
+            <ActivityIndicator color="#FFFFFF" />
+          ) : (
+            <>
+              <Ionicons name="lock-closed-outline" size={18} color="#FFFFFF" />
+              <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold text-[16px] ml-2">
+                {selectedPaymentMethod === 'qr'
+                  ? `Show QR Code to Pay ₹${computedTotal}`
+                  : selectedPaymentMethod === 'upi_id'
+                  ? `Send UPI Request ₹${computedTotal}`
+                  : `Pay Now ₹${computedTotal}`}
+              </Typography>
+            </>
+          )}
+        </TouchableOpacity>
+        <View className="flex-row items-center justify-center mt-2">
+          <Ionicons name="shield-checkmark-outline" size={12} color="#64748B" />
+          <Typography variant="caption" color="muted" className="font-outfit text-[10px] ml-1">
+            Your payment is secure and encrypted
+          </Typography>
+        </View>
       </View>
 
       <Modal
@@ -851,6 +1268,6 @@ export default function PaymentScreen() {
           </View>
         </View>
       </Modal>
-    </SafeAreaView>
+    </View>
   );
 }

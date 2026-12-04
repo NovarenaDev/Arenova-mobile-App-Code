@@ -1,12 +1,13 @@
-import React, { useState, useEffect } from 'react';
-import { View, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Image, Alert } from 'react-native';
+import React, { useState, useEffect, useMemo } from 'react';
+import { View, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Image, Modal } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
-import { useAuthStore, showThemedModal } from '@/store';
+import { useAuthStore } from '@/store';
+import * as Location from 'expo-location';
 
 const DEFAULT_VENUE_IMAGES = [
   'https://images.unsplash.com/photo-1517649763962-0c623266010b?w=800&auto=format&fit=crop&q=80',
@@ -15,194 +16,559 @@ const DEFAULT_VENUE_IMAGES = [
   'https://images.unsplash.com/photo-1546519638-68e109498ffc?w=800&auto=format&fit=crop&q=80'
 ];
 
-export default function VenuesScreen() {
+const SPORTS_FILTERS = ['All', 'Badminton', 'Tennis', 'Pickleball', 'Football', 'Swimming', 'Fitness'];
+const AVAILABILITY_FILTERS = ['Any Time', 'Morning (6AM–12PM)', 'Afternoon (12PM–5PM)', 'Evening (5PM–10PM)'];
+
+export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { user } = useAuthStore();
   const [searchQuery, setSearchQuery] = useState('');
+  const [selectedSport, setSelectedSport] = useState('All');
+  const [selectedAvailability, setSelectedAvailability] = useState('Any Time');
+  const [coachingType, setCoachingType] = useState<'COMMUNITIES' | 'OTHERS'>('COMMUNITIES');
+  const [showFavouritesOnly, setShowFavouritesOnly] = useState(false);
+  const [showFilterModal, setShowFilterModal] = useState(false);
+  const [favouriteIds, setFavouriteIds] = useState<Record<string, boolean>>({});
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [cityLabel, setCityLabel] = useState('Nearby Venues');
+
+  const isCoach = user?.role === 'coach';
+  const coachSport = (user?.sports && user.sports[0]) || 'Badminton';
+  const firstName = (user?.name || 'Player').split(' ')[0];
 
   useEffect(() => {
-    if (user?.role === 'coach') {
-      showThemedModal({
-        title: 'Athlete & Parent Feature',
-        message: 'Venue discovery and court booking is designed for athletes and parents. Coaches can view their allocated training grounds in their schedule.',
-        variant: 'primary',
-        iconName: 'information-circle-outline',
-        confirmText: 'Back to Dashboard'
-      });
-      router.replace('/(coach)/(coach-tabs)/coach-dashboard');
-    }
-  }, [user, router]);
+    if (isCoach) return;
+    let mounted = true;
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted') {
+          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+          if (mounted && pos?.coords) {
+            setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+            try {
+              const rev = await Location.reverseGeocodeAsync({
+                latitude: pos.coords.latitude,
+                longitude: pos.coords.longitude,
+              });
+              if (mounted && rev?.[0]) {
+                const area = rev[0].subregion || rev[0].district || rev[0].city;
+                const city = rev[0].city || rev[0].region;
+                if (area && city && area !== city) {
+                  setCityLabel(`${area}, ${city}`);
+                } else if (city || area) {
+                  setCityLabel(city || area || 'Nearby');
+                }
+              }
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    })();
+    return () => { mounted = false; };
+  }, [isCoach]);
 
   const { data: venuesData, isLoading, refetch, isRefetching } = useQuery({
-    queryKey: ['activeVenues'],
+    queryKey: ['activeVenues', isCoach, coachSport, selectedSport, coachingType, coords?.lat, coords?.lng],
     queryFn: async () => {
+      if (isCoach) {
+        try {
+          const res = await api.get(`/coach-app/v2/eligible-venues?sport=${encodeURIComponent(coachSport)}&type=${coachingType}`);
+          return res.data?.data || res.data;
+        } catch {
+          const res = await api.get('/venues');
+          return res.data?.data || res.data;
+        }
+      }
+
+      if (coords) {
+        try {
+          const params: any = {
+            type: coachingType,
+            lat: coords.lat,
+            lng: coords.lng,
+          };
+          if (selectedSport !== 'All') {
+            params.sport = selectedSport;
+          }
+          const res = await api.get('/v2/venues', { params });
+          const list = res.data?.data?.venues || res.data?.data || res.data?.venues || res.data;
+          if (Array.isArray(list)) {
+            return list;
+          }
+        } catch (_) {}
+      }
+
       const res = await api.get('/venues');
       return res.data?.data || res.data;
     }
   });
 
-  const rawVenues = Array.isArray(venuesData) ? venuesData : (venuesData?.venues || venuesData?.data || []);
-
-  const filteredVenues = rawVenues.filter((v: any) => {
-    const query = searchQuery.toLowerCase();
-    const nameMatch = (v.name || '').toLowerCase().includes(query);
-    const locationMatch = (v.location || v.city || v.address || '').toLowerCase().includes(query);
-    return nameMatch || locationMatch;
+  const { data: bannersList = [] } = useQuery({
+    queryKey: ['venuesBanners', isCoach],
+    queryFn: async () => {
+      try {
+        const res = await api.get(isCoach ? '/coach-app/banners' : '/users/banners');
+        const list = res.data?.data || res.data?.banners || res.data || [];
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 1000 * 60 * 5,
   });
+
+  const rawVenues = useMemo(
+    () => (Array.isArray(venuesData) ? venuesData : (venuesData?.venues || venuesData?.data || [])),
+    [venuesData]
+  );
+
+  const toggleFavourite = (venueId: string) => {
+    setFavouriteIds((prev) => ({ ...prev, [venueId]: !prev[venueId] }));
+  };
+
+  const filteredVenues = useMemo(() => {
+    return rawVenues.filter((v: any, idx: number) => {
+      const vId = String(v._id || v.id || v.venueId || idx);
+      if (showFavouritesOnly && !favouriteIds[vId]) return false;
+
+      const query = searchQuery.toLowerCase();
+      const nameMatch = (v.name || '').toLowerCase().includes(query);
+      const locationMatch = (v.location || v.city || v.address || '').toString().toLowerCase().includes(query);
+      const sportList: string[] = Array.isArray(v.sports) ? v.sports : (v.sport ? [v.sport] : []);
+      const sportMatch =
+        selectedSport === 'All' ||
+        sportList.length === 0 ||
+        sportList.some((s: string) => s.toLowerCase() === selectedSport.toLowerCase());
+
+      return (nameMatch || locationMatch) && sportMatch;
+    });
+  }, [rawVenues, searchQuery, selectedSport, showFavouritesOnly, favouriteIds]);
+
+  const openVenueDetails = (venue: any, idx: number) => {
+    const vId = venue._id || venue.id || venue.venueId || idx.toString();
+    const defaultSport =
+      selectedSport !== 'All'
+        ? selectedSport
+        : (Array.isArray(venue.sports) && venue.sports[0] ? venue.sports[0] : venue.sport || 'Badminton');
+    router.push({
+      pathname: '/venue-details',
+      params: {
+        id: vId,
+        sport: defaultSport,
+        type: coachingType,
+        lat: coords ? String(coords.lat) : undefined,
+        lng: coords ? String(coords.lng) : undefined,
+      }
+    });
+  };
 
   return (
     <SafeAreaView className="flex-1 bg-[#EEF3F9]" edges={['top']}>
-      <View className="px-4 py-3 bg-[#0F2C59] border-b border-gray-100 flex-row justify-between items-center shadow-sm">
-        <TouchableOpacity 
-          onPress={() => {
-            try {
-              router.back();
-            } catch (e) {
-              router.replace('/');
-            }
-          }} 
-          className="p-2 -ml-2 mr-2"
-        >
-          <Ionicons name="arrow-back" size={24} color="white" />
-        </TouchableOpacity>
-        <View className="flex-1 mr-2">
-          <Typography variant="h2" color="white" weight="bold" className="font-outfit-bold">
-            Sports Venues
-          </Typography>
-          <Typography variant="caption" color="light" className="opacity-80 font-outfit">
-            Explore active arenas, courts, and training facilities
-          </Typography>
-        </View>
-        <TouchableOpacity onPress={() => refetch()} className="p-2 bg-white/10 rounded-full">
-          <Ionicons name="refresh" size={20} color="#FF5100" />
-        </TouchableOpacity>
-      </View>
+      {/* Top Header matching Reference Layout in Arenova Navy */}
+      <View className="px-4 pt-3 pb-3.5 bg-[#0B1E3D] flex-row justify-between items-center shadow-sm">
+        {!isTab ? (
+          <TouchableOpacity
+            onPress={() => {
+              try {
+                router.back();
+              } catch {
+                router.replace('/');
+              }
+            }}
+            className="p-2 -ml-2 mr-1"
+          >
+            <Ionicons name="arrow-back" size={24} color="#FFFFFF" />
+          </TouchableOpacity>
+        ) : (
+          <View className="w-10 h-10 rounded-full bg-white/15 items-center justify-center mr-2.5 border border-white/20">
+            <Ionicons name="person" size={18} color="#FFFFFF" />
+          </View>
+        )}
 
-      <ScrollView 
-        showsVerticalScrollIndicator={false}
-        className="flex-1 px-4 pt-4"
-        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 40, 60) }}
-      >
-        <View className="flex-row items-center bg-white rounded-2xl px-4 py-3 border border-gray-200 shadow-sm mb-5">
-          <Ionicons name="search" size={20} color="#9CA3AF" className="mr-2" />
-          <TextInput
-            placeholder="Search venue name, location, or city..."
-            placeholderTextColor="#9CA3AF"
-            value={searchQuery}
-            onChangeText={setSearchQuery}
-            className="flex-1 font-outfit text-secondary text-base p-0"
-          />
-          {searchQuery.length > 0 && (
-            <TouchableOpacity onPress={() => setSearchQuery('')}>
-              <Ionicons name="close-circle" size={18} color="#9CA3AF" />
+        <View className="flex-1 mr-2">
+          <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold text-[17px]">
+            {isCoach ? 'Eligible Venues' : `Hey ${firstName}!`}
+          </Typography>
+          <View className="flex-row items-center mt-0.5">
+            <Ionicons name="location-sharp" size={12} color="#FF5100" />
+            <Typography variant="caption" color="light" className="opacity-85 font-outfit text-[12px] ml-1" numberOfLines={1}>
+              {isCoach ? 'Within 5 km of your approved base' : (coords ? cityLabel : 'Explore coaching arenas')}
+            </Typography>
+          </View>
+        </View>
+
+        <View className="flex-row items-center gap-2">
+          <TouchableOpacity onPress={() => refetch()} className="w-9 h-9 bg-white/10 rounded-full items-center justify-center">
+            <Ionicons name="refresh" size={18} color="#FF5100" />
+          </TouchableOpacity>
+          {!isCoach && (
+            <TouchableOpacity
+              onPress={() => router.push('/notifications' as any)}
+              className="w-9 h-9 bg-white/10 rounded-full items-center justify-center"
+            >
+              <Ionicons name="notifications-outline" size={18} color="#FFFFFF" />
             </TouchableOpacity>
           )}
         </View>
+      </View>
 
-        {isLoading || isRefetching ? (
-          <View className="py-16 items-center justify-center">
-            <ActivityIndicator size="large" color="#FF5100" />
-            <Typography variant="body2" color="muted" className="mt-2 font-outfit">
-              Loading sports venues...
-            </Typography>
+      <ScrollView
+        showsVerticalScrollIndicator={false}
+        className="flex-1"
+        contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 40, 72) }}
+      >
+        {/* Search & Filter Controls */}
+        <View className="px-4 pt-4 bg-white pb-2 border-b border-gray-100">
+          <View className="flex-row items-center bg-[#F4F6FA] rounded-full px-4 py-2.5 border border-gray-200 mb-3">
+            <Ionicons name="search" size={18} color="#64748B" />
+            <TextInput
+              placeholder="Search By Venues"
+              placeholderTextColor="#94A3B8"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              className="flex-1 font-outfit text-[#0B1E3D] text-[14px] ml-2.5 p-0"
+            />
+            {searchQuery.length > 0 && (
+              <TouchableOpacity onPress={() => setSearchQuery('')}>
+                <Ionicons name="close-circle" size={18} color="#94A3B8" />
+              </TouchableOpacity>
+            )}
           </View>
-        ) : filteredVenues.length === 0 ? (
-          <View className="bg-white rounded-3xl p-6 items-center border border-gray-100 shadow-sm my-4">
-            <View className="w-20 h-20 rounded-full bg-[#FFF5F0] items-center justify-center mb-4">
-              <Ionicons name="location-outline" size={40} color="#FF5100" />
+
+          {!isCoach && bannersList.length > 0 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-3">
+              <View className="flex-row gap-3">
+                {bannersList.map((banner: any, bIdx: number) => {
+                  const bImg = banner.imageUrl || banner.image;
+                  const bTitle = banner.title || 'Book Your Next Session';
+                  const bSub = banner.subtitle || banner.description || 'Verified coaching arenas near you';
+                  return (
+                    <TouchableOpacity
+                      key={banner._id || banner.id || String(bIdx)}
+                      activeOpacity={0.9}
+                      onPress={() => {
+                        if (banner.venueId) {
+                          router.push({ pathname: '/venue-details', params: { id: banner.venueId } });
+                        }
+                      }}
+                      className="w-80 h-32 rounded-2xl bg-[#0B1E3D] overflow-hidden flex-row items-center p-3.5 border border-gray-100 shadow-sm"
+                    >
+                      <View className="flex-1 pr-3">
+                        <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold text-[15px] leading-5" numberOfLines={2}>
+                          {bTitle}
+                        </Typography>
+                        <Typography variant="caption" color="light" className="font-outfit text-[11px] opacity-80 mt-1" numberOfLines={2}>
+                          {bSub}
+                        </Typography>
+                        <View className="mt-2.5 self-start bg-[#FF5100] px-3 py-1 rounded-full">
+                          <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[10px]">
+                            Book Now
+                          </Typography>
+                        </View>
+                      </View>
+                      {bImg ? (
+                        <Image source={{ uri: bImg }} className="w-28 h-24 rounded-xl bg-white/10" resizeMode="cover" />
+                      ) : null}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          )}
+
+          {!isCoach && (
+            <>
+              <View className="flex-row items-center gap-2 mb-3">
+                <TouchableOpacity
+                  onPress={() => setShowFilterModal(true)}
+                  className="w-10 h-9 rounded-xl border border-gray-200 bg-white items-center justify-center"
+                >
+                  <Ionicons name="options-outline" size={18} color="#0F2C59" />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={() => setShowFilterModal(true)}
+                  className={`flex-1 h-9 rounded-xl border px-3 flex-row items-center justify-between ${
+                    selectedSport !== 'All' || selectedAvailability !== 'Any Time'
+                      ? 'border-[#FF5100] bg-[#FFF8F4]'
+                      : 'border-gray-200 bg-white'
+                  }`}
+                >
+                  <Typography
+                    variant="caption"
+                    weight="semibold"
+                    className="font-outfit-semibold text-[12px]"
+                    style={{ color: selectedSport !== 'All' || selectedAvailability !== 'Any Time' ? '#FF5100' : '#0F2C59' }}
+                    numberOfLines={1}
+                  >
+                    {selectedSport === 'All' && selectedAvailability === 'Any Time'
+                      ? 'Sport & Availability'
+                      : `${selectedSport === 'All' ? 'All Sports' : selectedSport} • ${selectedAvailability.split(' ')[0]}`}
+                  </Typography>
+                  <Ionicons name="chevron-down" size={15} color="#0F2C59" />
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  onPress={() => setShowFavouritesOnly((prev) => !prev)}
+                  className={`h-9 rounded-xl border px-3.5 flex-row items-center justify-center ${
+                    showFavouritesOnly ? 'border-[#FF5100] bg-[#FFF0E6]' : 'border-gray-200 bg-white'
+                  }`}
+                >
+                  <Ionicons
+                    name={showFavouritesOnly ? 'heart' : 'heart-outline'}
+                    size={15}
+                    color={showFavouritesOnly ? '#FF5100' : '#0F2C59'}
+                  />
+                  <Typography
+                    variant="caption"
+                    weight="semibold"
+                    className="font-outfit-semibold text-[12px] ml-1.5"
+                    style={{ color: showFavouritesOnly ? '#FF5100' : '#0F2C59' }}
+                  >
+                    Favourites
+                  </Typography>
+                </TouchableOpacity>
+              </View>
+
+              {/* Underline Sub-Tabs matching Reference Layout */}
+              <View className="flex-row border-t border-gray-100 pt-1">
+                <TouchableOpacity
+                  onPress={() => setCoachingType('COMMUNITIES')}
+                  className={`flex-1 py-2.5 items-center border-b-2 ${
+                    coachingType === 'COMMUNITIES' ? 'border-[#FF5100]' : 'border-transparent'
+                  }`}
+                >
+                  <Typography
+                    variant="body2"
+                    weight="bold"
+                    className="font-outfit-bold text-[13px]"
+                    style={{ color: coachingType === 'COMMUNITIES' ? '#FF5100' : '#64748B' }}
+                  >
+                    {`Group Venues (${coachingType === 'COMMUNITIES' ? filteredVenues.length : '•'})`}
+                  </Typography>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => setCoachingType('OTHERS')}
+                  className={`flex-1 py-2.5 items-center border-b-2 ${
+                    coachingType === 'OTHERS' ? 'border-[#FF5100]' : 'border-transparent'
+                  }`}
+                >
+                  <Typography
+                    variant="body2"
+                    weight="bold"
+                    className="font-outfit-bold text-[13px]"
+                    style={{ color: coachingType === 'OTHERS' ? '#FF5100' : '#64748B' }}
+                  >
+                    {`1-on-1 Coaching (${coachingType === 'OTHERS' ? filteredVenues.length : '•'})`}
+                  </Typography>
+                </TouchableOpacity>
+              </View>
+            </>
+          )}
+        </View>
+
+        {/* Venues Feed */}
+        <View className="px-4 pt-4">
+          {isLoading || isRefetching ? (
+            <View className="py-16 items-center justify-center">
+              <ActivityIndicator size="large" color="#FF5100" />
+              <Typography variant="body2" color="muted" className="mt-2 font-outfit">
+                Finding nearby arenas...
+              </Typography>
             </View>
-            <Typography variant="h3" color="secondary" weight="bold" align="center" className="mb-2 font-outfit-bold">
-              No Venues Found
-            </Typography>
-            <Typography variant="body2" color="muted" align="center" className="mb-6 font-outfit leading-5 px-2">
-              No active sports venues found matching your search.
-            </Typography>
-            <Button title="Refresh List" onPress={() => refetch()} fullWidth={false} className="px-6" />
-          </View>
-        ) : (
-          <View className="pb-8">
-            {filteredVenues.map((venue: any, idx: number) => {
-              const vId = venue._id || venue.id || idx.toString();
+          ) : filteredVenues.length === 0 ? (
+            <View className="bg-white rounded-3xl p-6 items-center border border-gray-100 shadow-sm my-4">
+              <View className="w-16 h-16 rounded-full bg-[#FFF5F0] items-center justify-center mb-3">
+                <Ionicons name="location-outline" size={32} color="#FF5100" />
+              </View>
+              <Typography variant="h3" color="secondary" weight="bold" align="center" className="mb-1.5 font-outfit-bold">
+                No Venues Found
+              </Typography>
+              <Typography variant="body2" color="muted" align="center" className="mb-5 font-outfit leading-5 px-2">
+                {showFavouritesOnly
+                  ? 'You have not saved any favourite venues yet.'
+                  : coords
+                    ? 'No verified coaching venues were found within 5 km for this sport and format.'
+                    : 'No active sports venues matched your search.'}
+              </Typography>
+              <Button
+                title={showFavouritesOnly ? 'Show All Venues' : 'Refresh Venues'}
+                onPress={() => (showFavouritesOnly ? setShowFavouritesOnly(false) : refetch())}
+                fullWidth={false}
+                className="px-6"
+              />
+            </View>
+          ) : (
+            filteredVenues.map((venue: any, idx: number) => {
+              const vId = String(venue._id || venue.id || venue.venueId || idx);
               const name = venue.name || 'Sports Arena';
-              const locationStr = venue.location || venue.city || venue.address || 'Sports Complex';
-              const price = venue.pricePerHour !== undefined ? `₹${venue.pricePerHour}/hr` : (venue.price ? `₹${venue.price}` : 'Available');
-              const rating = venue.rating || '4.8';
+              const addressText = venue.address || venue.city || (typeof venue.location === 'string' ? venue.location : '') || 'Sports Complex';
+              const distanceKm = typeof venue.distanceKm === 'number' ? ` (~${venue.distanceKm.toFixed(1)} Km)` : '';
+              const defaultPaise = venue.coaching?.defaultPricePaise ?? venue.defaultPricePaise;
+              const priceLabel = defaultPaise
+                ? `INR ${Math.round(defaultPaise / 100)} Onwards`
+                : (venue.pricePerHour !== undefined ? `INR ${venue.pricePerHour} Onwards` : 'View Slots');
+              const numericRating = Number(venue.rating ?? 0);
+              const ratingLabel = numericRating > 0 ? numericRating.toFixed(1) : 'Verified';
               const image = venue.imageUrl || venue.image || DEFAULT_VENUE_IMAGES[idx % DEFAULT_VENUE_IMAGES.length];
-              const amenities = venue.amenities || [];
+              const sportList: string[] = Array.isArray(venue.sports) ? venue.sports : (venue.sport ? [venue.sport] : []);
+              const isFav = Boolean(favouriteIds[vId]);
 
               return (
                 <TouchableOpacity
                   key={vId}
-                  onPress={() => router.push({
-                    pathname: '/venue-details',
-                    params: { id: vId }
-                  })}
-                  activeOpacity={0.85}
-                  className="bg-white rounded-3xl mb-5 border border-gray-100 shadow-sm overflow-hidden"
+                  onPress={() => openVenueDetails(venue, idx)}
+                  activeOpacity={0.9}
+                  className="bg-white rounded-3xl mb-4 border border-gray-100 shadow-sm overflow-hidden"
                 >
-                  <View className="h-44 bg-secondary relative">
+                  <View className="h-44 bg-[#0B1E3D] relative">
                     <Image source={{ uri: image }} className="w-full h-full" resizeMode="cover" />
-                    <View className="absolute top-3 right-3 bg-white/90 px-3 py-1 rounded-full flex-row items-center shadow-sm">
-                      <Ionicons name="star" size={14} color="#FFD700" className="mr-1" />
-                      <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold">
-                        {rating}
+
+                    {/* Top Left: Bookable badge */}
+                    <View className="absolute top-3 left-3 bg-[#0B1E3D]/80 px-3 py-1 rounded-lg">
+                      <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[11px]">
+                        Bookable
                       </Typography>
+                    </View>
+
+                    {/* Top Right: Favourite Heart */}
+                    <TouchableOpacity
+                      onPress={() => toggleFavourite(vId)}
+                      className="absolute top-3 right-3 w-8 h-8 rounded-full bg-[#0B1E3D]/60 items-center justify-center"
+                    >
+                      <Ionicons name={isFav ? 'heart' : 'heart-outline'} size={17} color={isFav ? '#FF5100' : '#FFFFFF'} />
+                    </TouchableOpacity>
+
+                    {/* Bottom Overlay: Sports + Type Badge */}
+                    <View className="absolute bottom-3 left-3 right-3 flex-row items-center justify-between">
+                      <View className="flex-row items-center bg-[#0B1E3D]/75 px-2.5 py-1 rounded-lg">
+                        <Ionicons name="tennisball-outline" size={13} color="#FFFFFF" />
+                        <Typography variant="caption" color="white" weight="medium" className="font-outfit text-[11px] ml-1.5">
+                          {sportList.length > 0 ? sportList[0] : 'Multi-Sport'}
+                          {sportList.length > 1 ? ` +${sportList.length - 1} more` : ''}
+                        </Typography>
+                      </View>
+                      <View className="bg-[#0B1E3D]/80 border border-white/25 px-2.5 py-1 rounded-md">
+                        <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[10px] tracking-wider">
+                          {coachingType === 'COMMUNITIES' ? 'GROUP' : '1-ON-1'}
+                        </Typography>
+                      </View>
                     </View>
                   </View>
 
-                  <View className="p-5">
-                    <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold mb-1">
-                      {name}
-                    </Typography>
-
-                    <View className="flex-row items-center mb-3">
-                      <Ionicons name="location" size={16} color="#4A90E2" className="mr-1.5" />
-                      <Typography variant="body2" color="muted" className="font-outfit" numberOfLines={1}>
-                        {locationStr}
+                  <View className="p-4">
+                    <View className="flex-row items-start justify-between gap-2">
+                      <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold text-[16px] flex-1" numberOfLines={1}>
+                        {name}
                       </Typography>
+                      <View className="bg-[#FFF0E6] px-2.5 py-0.5 rounded-md flex-row items-center">
+                        <Ionicons name={numericRating > 0 ? 'star' : 'shield-checkmark'} size={12} color="#FF5100" />
+                        <Typography variant="caption" weight="bold" className="font-outfit-bold text-[11px] ml-1" style={{ color: '#FF5100' }}>
+                          {ratingLabel}
+                        </Typography>
+                      </View>
                     </View>
 
-                    {Array.isArray(amenities) && amenities.length > 0 && (
-                      <View className="flex-row flex-wrap gap-1.5 mb-4">
-                        {amenities.slice(0, 3).map((item: string, i: number) => (
-                          <View key={i} className="bg-gray-100 px-2.5 py-1 rounded-full">
-                            <Typography variant="caption" color="secondary" className="font-outfit text-[11px]">
-                              {item}
-                            </Typography>
-                          </View>
-                        ))}
-                      </View>
-                    )}
+                    <Typography variant="body2" color="muted" className="font-outfit text-[12px] mt-1 mb-3" numberOfLines={1}>
+                      {addressText}{distanceKm}
+                    </Typography>
 
                     <View className="flex-row items-center justify-between pt-3 border-t border-gray-100">
-                      <View>
-                        <Typography variant="caption" color="muted" className="font-outfit">Pricing</Typography>
-                        <Typography variant="subtitle1" color="primary" weight="bold" className="font-outfit-bold">
-                          {price}
+                      <View className="flex-row items-center">
+                        <View className="w-5 h-5 rounded-full bg-[#FFF0E6] items-center justify-center mr-1.5">
+                          <Ionicons name="flash" size={11} color="#FF5100" />
+                        </View>
+                        <Typography variant="caption" color="secondary" weight="medium" className="font-outfit text-[12px]">
+                          Instant Confirmation
                         </Typography>
                       </View>
 
-                      <TouchableOpacity 
-                        onPress={() => router.push({
-                          pathname: '/venue-details',
-                          params: { id: vId }
-                        })}
-                        className="bg-secondary px-5 py-2.5 rounded-full flex-row items-center"
-                      >
-                        <Typography variant="body2" color="white" weight="bold" className="font-outfit-bold mr-1">
-                          View Arena
-                        </Typography>
-                        <Ionicons name="arrow-forward" size={14} color="white" />
-                      </TouchableOpacity>
+                      <Typography variant="subtitle2" weight="bold" className="font-outfit-bold text-[13px]" style={{ color: '#0B1E3D' }}>
+                        {priceLabel}
+                      </Typography>
                     </View>
                   </View>
                 </TouchableOpacity>
               );
-            })}
-          </View>
-        )}
+            })
+          )}
+        </View>
       </ScrollView>
+
+      {/* Sport & Availability Filter Modal */}
+      <Modal visible={showFilterModal} transparent animationType="slide" onRequestClose={() => setShowFilterModal(false)}>
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={() => setShowFilterModal(false)}
+          className="flex-1 bg-black/45 justify-end"
+        >
+          <TouchableOpacity activeOpacity={1} className="bg-white rounded-t-3xl p-5" style={{ paddingBottom: Math.max(insets.bottom + 16, 24) }}>
+            <View className="flex-row items-center justify-between mb-4">
+              <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold">
+                Sport & Availability
+              </Typography>
+              <TouchableOpacity
+                onPress={() => {
+                  setSelectedSport('All');
+                  setSelectedAvailability('Any Time');
+                }}
+              >
+                <Typography variant="caption" weight="bold" className="font-outfit-bold" style={{ color: '#FF5100' }}>
+                  Reset
+                </Typography>
+              </TouchableOpacity>
+            </View>
+
+            <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold mb-2">
+              Select Sport
+            </Typography>
+            <View className="flex-row flex-wrap gap-2 mb-4">
+              {SPORTS_FILTERS.map((sp) => {
+                const isSel = selectedSport === sp;
+                return (
+                  <TouchableOpacity
+                    key={sp}
+                    onPress={() => setSelectedSport(sp)}
+                    className={`px-3.5 py-2 rounded-full border ${
+                      isSel ? 'bg-[#FF5100] border-[#FF5100]' : 'bg-[#F8FAFC] border-gray-200'
+                    }`}
+                  >
+                    <Typography variant="caption" weight="bold" className={`font-outfit-bold text-[12px] ${isSel ? 'text-white' : 'text-[#0F2C59]'}`}>
+                      {sp}
+                    </Typography>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold mb-2">
+              Preferred Time
+            </Typography>
+            <View className="flex-row flex-wrap gap-2 mb-5">
+              {AVAILABILITY_FILTERS.map((slotOpt) => {
+                const isSel = selectedAvailability === slotOpt;
+                return (
+                  <TouchableOpacity
+                    key={slotOpt}
+                    onPress={() => setSelectedAvailability(slotOpt)}
+                    className={`px-3.5 py-2 rounded-xl border ${
+                      isSel ? 'bg-[#FFF0E6] border-[#FF5100]' : 'bg-[#F8FAFC] border-gray-200'
+                    }`}
+                  >
+                    <Typography variant="caption" weight="bold" className="font-outfit-bold text-[12px]" style={{ color: isSel ? '#FF5100' : '#0F2C59' }}>
+                      {slotOpt}
+                    </Typography>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
+            <Button title="Apply Filters" onPress={() => setShowFilterModal(false)} />
+          </TouchableOpacity>
+        </TouchableOpacity>
+      </Modal>
     </SafeAreaView>
   );
 }

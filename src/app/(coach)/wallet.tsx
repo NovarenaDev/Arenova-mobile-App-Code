@@ -48,8 +48,19 @@ export default function WalletScreen() {
   const { data: summaryResponse, isLoading: isSummaryLoading, refetch: refetchSummary } = useQuery({
     queryKey: ['walletSummary'],
     queryFn: async () => {
-      const res = await api.get('/wallet/summary');
-      return res.data;
+      const [walletRes, earningsRes] = await Promise.allSettled([
+        api.get('/wallet/summary'),
+        api.get('/coach-app/v2/earnings'),
+      ]);
+      const walletData = walletRes.status === 'fulfilled' ? walletRes.value.data : {};
+      const earningsData = earningsRes.status === 'fulfilled' ? (earningsRes.value.data?.data || earningsRes.value.data) : {};
+      return {
+        ...walletData,
+        data: {
+          ...(walletData?.data || walletData?.summary || {}),
+          ...(earningsData && typeof earningsData === 'object' ? earningsData : {}),
+        }
+      };
     }
   });
 
