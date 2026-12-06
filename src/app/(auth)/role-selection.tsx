@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { View, TouchableOpacity } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
+import { safeGoBack } from '@/utils/navigation';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
 
@@ -21,13 +22,7 @@ export default function RoleSelectionScreen() {
     <SafeAreaView className="flex-1 bg-[#EEF3F9]">
       <View className="flex-1 px-6 pt-4">
         
-        <TouchableOpacity onPress={() => {
-          try {
-            router.back();
-          } catch (e) {
-            router.replace('/(auth)');
-          }
-        }} className="mb-8 p-2 -ml-2">
+        <TouchableOpacity onPress={() => safeGoBack('/(auth)')} className="mb-8 p-2 -ml-2">
           <Ionicons name="arrow-back" size={28} color="#0F2C59" />
         </TouchableOpacity>
 

@@ -71,10 +71,6 @@ export default function RootLayout() {
     }
   }, [fontsLoaded, fontError, isLoading]);
 
-  if (!fontsLoaded && !fontError && isLoading) {
-    return null;
-  }
-
   return (
     <SafeAreaProvider>
       <QueryClientProvider client={queryClient}>

@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { View, Image } from 'react-native';
+import { View, Image, ActivityIndicator } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { Typography, Button } from '@/components/ui';
@@ -23,7 +23,11 @@ export default function WelcomeScreen() {
   }, [token, user, isLoading]);
 
   if (isLoading || token) {
-    return null;
+    return (
+      <View className="flex-1 bg-[#EEF3F9] justify-center items-center">
+        <ActivityIndicator size="large" color="#FF5100" />
+      </View>
+    );
   }
 
   return (

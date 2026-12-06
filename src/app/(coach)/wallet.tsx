@@ -4,6 +4,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button, TextInput } from '@/components/ui';
 import { useRouter, useNavigation } from 'expo-router';
+import { safeGoBack } from '@/utils/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store';
@@ -280,7 +281,7 @@ export default function WalletScreen() {
   return (
     <SafeAreaView className="flex-1 bg-[#EEF3F9]">
       <View className="px-4 py-4 flex-row justify-between items-center bg-white border-b border-gray-100 shadow-sm z-10">
-        <TouchableOpacity onPress={() => router.back()} className="p-2 -ml-2">
+        <TouchableOpacity onPress={() => safeGoBack('/(coach)/(coach-tabs)/coach-dashboard')} className="p-2 -ml-2">
           <Ionicons name="arrow-back" size={24} color="#0F2C59" />
         </TouchableOpacity>
         <Typography variant="h2" color="secondary" weight="bold">

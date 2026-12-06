@@ -4,6 +4,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
 import { useRouter, useLocalSearchParams } from 'expo-router';
+import { safeGoBack } from '@/utils/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore, showThemedModal } from '@/store';
@@ -345,7 +346,7 @@ export default function VenueDetailsScreen() {
         <Typography variant="body2" color="muted" align="center" className="font-outfit mb-6">
           Unable to load venue information.
         </Typography>
-        <Button title="Go Back" onPress={() => { try { router.back(); } catch { router.replace('/'); } }} fullWidth={false} className="px-6" />
+        <Button title="Go Back" onPress={() => safeGoBack('/')} fullWidth={false} className="px-6" />
       </SafeAreaView>
     );
   }
@@ -712,9 +713,7 @@ export default function VenueDetailsScreen() {
         <View className="h-60 bg-[#0B1E3D] relative">
           <Image source={{ uri: image }} className="w-full h-full" resizeMode="cover" />
           <TouchableOpacity
-            onPress={() => {
-              try { router.back(); } catch { router.replace('/'); }
-            }}
+            onPress={() => safeGoBack('/')}
             style={{ top: Math.max(insets.top + 8, 16) }}
             className="absolute left-4 w-10 h-10 rounded-full bg-white/95 items-center justify-center shadow-md"
           >

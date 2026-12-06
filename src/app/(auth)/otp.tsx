@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { View, TouchableOpacity, KeyboardAvoidingView, Platform, ScrollView, Alert } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams, useNavigation } from 'expo-router';
+import { safeGoBack } from '@/utils/navigation';
 import { Typography, Button, TextInput, OtpInput } from '@/components/ui';
 import { useAuthStore } from '@/store';
 import { Ionicons } from '@expo/vector-icons';
@@ -227,13 +228,7 @@ export default function OTPScreen() {
           keyboardShouldPersistTaps="handled"
         >
           
-          <TouchableOpacity onPress={() => {
-            try {
-              router.back();
-            } catch (e) {
-              router.replace('/(auth)/role-selection');
-            }
-          }} className="mb-8">
+          <TouchableOpacity onPress={() => safeGoBack('/(auth)/role-selection')} className="mb-8">
             <Ionicons name="arrow-back" size={28} color="#0F2C59" />
           </TouchableOpacity>
 

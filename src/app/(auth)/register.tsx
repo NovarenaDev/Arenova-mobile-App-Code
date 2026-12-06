@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { View, ScrollView, TouchableOpacity, KeyboardAvoidingView, Platform, Alert, Modal } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
+import { safeGoBack } from '@/utils/navigation';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button, TextInput, OtpInput } from '@/components/ui';
 import { useQuery } from '@tanstack/react-query';
@@ -648,11 +649,7 @@ export default function RegisterScreen() {
             if (registrationPhase !== 'input') {
               setRegistrationPhase('input'); 
             } else {
-              try {
-                router.back();
-              } catch (e) {
-                router.replace('/(auth)/role-selection');
-              }
+              safeGoBack('/(auth)/role-selection');
             }
           }} className="p-2 -ml-2 w-12">
             <Ionicons name="arrow-back" size={28} color="#0F2C59" />

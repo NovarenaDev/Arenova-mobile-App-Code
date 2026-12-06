@@ -7,6 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store';
+import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
 
 interface Slot {
   id: string;
@@ -146,45 +147,80 @@ export default function ScheduleScreen() {
   const rolling30Days = useMemo(() => {
     const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    const rawMap: Record<string, boolean> = {};
+    const rawMap: Record<string, { available: boolean; type?: string }> = {};
     const list = Array.isArray(availabilityData)
       ? availabilityData
       : (Array.isArray(availabilityData?.days) ? availabilityData.days : Array.isArray(availabilityData?.dates) ? availabilityData.dates : []);
     list.forEach((item: any) => {
-      const dStr = item?.date || item?.day;
-      if (dStr) rawMap[dStr] = item?.available !== false;
+      const dStr = item?.date || item?.localDate || item?.day;
+      if (dStr) {
+        rawMap[dStr] = {
+          available: item?.available === true,
+          type: item?.type,
+        };
+      }
     });
     if (!Array.isArray(availabilityData) && typeof availabilityData === 'object' && availabilityData !== null) {
       Object.keys(availabilityData).forEach((k) => {
         if (/^\d{4}-\d{2}-\d{2}$/.test(k)) {
           const val = availabilityData[k];
-          rawMap[k] = typeof val === 'boolean' ? val : (val?.available !== false);
+          rawMap[k] = {
+            available: typeof val === 'boolean' ? val : (val?.available === true),
+            type: typeof val === 'object' ? val?.type : undefined,
+          };
         }
       });
     }
 
+    const tz = availabilityData?.timeZone || 'Asia/Kolkata';
+    const fmtIso = (dt: Date) => {
+      try {
+        return new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(dt);
+      } catch {
+        const y = dt.getFullYear();
+        const m = String(dt.getMonth() + 1).padStart(2, '0');
+        const d = String(dt.getDate()).padStart(2, '0');
+        return `${y}-${m}-${d}`;
+      }
+    };
+
+    const now = new Date();
     return Array.from({ length: 30 }, (_, idx) => {
-      const d = new Date();
-      d.setDate(d.getDate() + idx);
-      const iso = d.toISOString().split('T')[0];
+      const d = new Date(now.getTime() + idx * 86400000);
+      const iso = fmtIso(d);
+      const entry = rawMap[iso];
       return {
         iso,
-        dayName: days[d.getDay()],
+        isToday: idx === 0,
+        dayName: idx === 0 ? 'Today' : days[d.getDay()],
         dateNum: d.getDate(),
         monthName: months[d.getMonth()],
-        available: rawMap[iso] !== undefined ? rawMap[iso] : false,
+        available: entry ? entry.available : false,
+        employmentType: entry?.type || 'TEMPORARY',
       };
     });
   }, [availabilityData]);
 
-  const handleToggleDayAvailability = async (dateIso: string, currentAvailable: boolean) => {
+  const handleToggleDayAvailability = async (day: { iso: string; isToday: boolean; available: boolean; employmentType: string }) => {
     setAvailabilityConflict(null);
-    setTogglingDate(dateIso);
+    if (day.isToday) {
+      const msg = "Today's availability cannot be changed after the day has started.";
+      setAvailabilityConflict(msg);
+      Alert.alert('Availability Notice', msg);
+      return;
+    }
+    if (day.employmentType === 'PERMANENT') {
+      const msg = 'Availability for permanent months is managed through employment and leave.';
+      setAvailabilityConflict(msg);
+      Alert.alert('Permanent Schedule', msg);
+      return;
+    }
+    setTogglingDate(day.iso);
     try {
-      await api.put(`/coach-app/v2/availability/${dateIso}`, { available: !currentAvailable });
+      await api.put(`/coach-app/v2/availability/${day.iso}`, { available: !day.available });
       await refetchAvailability();
     } catch (err: any) {
-      const msg = err?.response?.data?.message || err?.message || 'Unable to update availability for this date.';
+      const msg = getFriendlyApiErrorMessage(err, 'Unable to update availability for this date.');
       setAvailabilityConflict(msg);
       Alert.alert('Availability Notice', msg);
     } finally {
@@ -454,8 +490,16 @@ export default function ScheduleScreen() {
     }
   };
 
+  const availableCalendarDates = useMemo(
+    () => rolling30Days.filter((d) => d.available).map((d) => d.iso),
+    [rolling30Days]
+  );
+
   const getMarkedDates = () => {
     let marked: any = {};
+    availableCalendarDates.forEach((iso) => {
+      marked[iso] = { color: '#DCFCE7', textColor: '#166534' };
+    });
     if (startDate) {
       marked[startDate] = { startingDay: true, color: '#F58220', textColor: 'white' };
     }
@@ -536,12 +580,6 @@ export default function ScheduleScreen() {
       startTime: any;
       endTime: any;
     }) => {
-      if (payload.editingId) {
-        await api.delete(`/coach-app/schedules/${payload.editingId}`).catch(() => {});
-        await api.delete(`/coach-app/sessions/${payload.editingId}`).catch(() => {});
-        await api.delete(`/coach-app/slots/${payload.editingId}`).catch(() => {});
-      }
-
       let locationId = '';
       const existingLocs = extractLocationsArray(locationsResponse);
       const locName = String(payload.locationName || '').trim();
@@ -551,6 +589,19 @@ export default function ScheduleScreen() {
 
       if (matchingLoc) {
         locationId = matchingLoc._id || matchingLoc.id;
+        const nextCity = String(payload.locationCity || '').trim();
+        const nextAddr = String(payload.locationAddress || '').trim();
+        if (
+          locationId &&
+          ((nextCity && nextCity !== String(matchingLoc.city || '').trim()) ||
+            (nextAddr && nextAddr !== String(matchingLoc.address || '').trim()))
+        ) {
+          await api.put(`/coach-app/locations/${locationId}`, {
+            name: locName || matchingLoc.name || 'Sports Facility',
+            city: nextCity || matchingLoc.city || 'City',
+            address: nextAddr || matchingLoc.address || 'Address',
+          }).catch(() => {});
+        }
       } else {
         const locResponse = await api.post('/coach-app/locations', {
           name: locName || "Sports Facility",
@@ -570,6 +621,58 @@ export default function ScheduleScreen() {
       const cap = parseInt(payload.capacity, 10) || 1;
       const parsedPrice = payload.price && !isNaN(Number(payload.price)) ? Number(payload.price) : undefined;
       const isSingleSlot = !payload.endDate || payload.startDate === payload.endDate;
+
+      if (payload.editingId) {
+        const updateBody: any = {
+          locationId,
+          title: String(payload.title || `${sport} Coaching`).trim(),
+          startTime: formatTime24(payload.startTime),
+          endTime: formatTime24(payload.endTime),
+          capacity: cap,
+          sport,
+        };
+        if (isSingleSlot) {
+          updateBody.date = payload.startDate;
+        } else {
+          updateBody.startDate = payload.startDate;
+          updateBody.endDate = payload.endDate;
+        }
+        if (parsedPrice !== undefined) {
+          updateBody.price = parsedPrice;
+          updateBody.pricePerPerson = parsedPrice;
+        }
+
+        const endpointsToTry = isSingleSlot
+          ? [
+              { method: 'put' as const, url: `/coach-app/slots/${payload.editingId}` },
+              { method: 'patch' as const, url: `/coach-app/slots/${payload.editingId}` },
+              { method: 'put' as const, url: `/coach-app/schedules/${payload.editingId}` },
+              { method: 'patch' as const, url: `/coach-app/schedules/${payload.editingId}` },
+            ]
+          : [
+              { method: 'put' as const, url: `/coach-app/schedules/${payload.editingId}` },
+              { method: 'patch' as const, url: `/coach-app/schedules/${payload.editingId}` },
+              { method: 'put' as const, url: `/coach-app/slots/${payload.editingId}` },
+            ];
+
+        for (const ep of endpointsToTry) {
+          try {
+            const res = ep.method === 'put'
+              ? await api.put(ep.url, updateBody)
+              : await api.patch(ep.url, updateBody);
+            return res.data;
+          } catch (putErr: any) {
+            const st = putErr?.response?.status;
+            if (st && st !== 404 && st !== 405) {
+              throw putErr;
+            }
+          }
+        }
+
+        throw new Error(
+          'This schedule cannot be edited in-place because it has already started or is a recurring schedule. Please create a new slot for upcoming dates.'
+        );
+      }
 
       if (isSingleSlot) {
         const sessionPayload: any = {
@@ -633,6 +736,7 @@ export default function ScheduleScreen() {
       queryClient.invalidateQueries({ queryKey: ['coachSchedules'] });
       queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
       queryClient.invalidateQueries({ queryKey: ['coachSlots'] });
+      queryClient.invalidateQueries({ queryKey: ['coachLocations'] });
       queryClient.invalidateQueries({ queryKey: ['slots'] });
       queryClient.invalidateQueries({ queryKey: ['coachDashboard'] });
       queryClient.invalidateQueries({ queryKey: ['segmentedSessions'] });
@@ -745,6 +849,7 @@ export default function ScheduleScreen() {
       queryClient.invalidateQueries({ queryKey: ['coachSchedules'] });
       queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
       queryClient.invalidateQueries({ queryKey: ['coachSlots'] });
+      queryClient.invalidateQueries({ queryKey: ['coachLocations'] });
       queryClient.invalidateQueries({ queryKey: ['slots'] });
       queryClient.invalidateQueries({ queryKey: ['coachDashboard'] });
       queryClient.invalidateQueries({ queryKey: ['segmentedSessions'] });
@@ -800,7 +905,17 @@ export default function ScheduleScreen() {
     const loc = (sched?.location && typeof sched.location === 'object') ? sched.location : 
                 ((sched?.locationId && typeof sched.locationId === 'object') ? sched.locationId : null);
 
-    const slotSport = cleanSport(sched?.sport || sched?.sportName || coachRegisteredSports[0] || 'Tennis');
+    const titleLower = String(sched?.title || '').toLowerCase();
+    const matchedTitleSport =
+      ['badminton', 'cricket', 'tennis', 'football', 'pickleball', 'swimming', 'basketball', 'yoga', 'fitness', 'kabaddi']
+        .find((sp) => titleLower.includes(sp));
+    const slotSport = cleanSport(
+      sched?.sport ||
+      sched?.sportName ||
+      (matchedTitleSport ? matchedTitleSport.charAt(0).toUpperCase() + matchedTitleSport.slice(1) : null) ||
+      coachRegisteredSports[0] ||
+      'Tennis'
+    );
 
     return {
       id: sched?._id || sched?.id || Math.random().toString(),
@@ -829,6 +944,7 @@ export default function ScheduleScreen() {
   const existingSlotsForSelectedDate = useMemo(() => {
     if (!startDate) return [];
     return slotsList.filter(s => {
+      if (editingSlotId && String(s.id) === String(editingSlotId)) return false;
       const raw = s.raw;
       if (!raw?.startDateStr) return false;
       if (raw.endDateStr && raw.endDateStr !== raw.startDateStr) {
@@ -836,7 +952,7 @@ export default function ScheduleScreen() {
       }
       return raw.startDateStr === startDate;
     });
-  }, [startDate, slotsList]);
+  }, [startDate, slotsList, editingSlotId]);
 
   const availableEndSlots = useMemo(() => {
     const startMins = startTime.getHours() * 60 + startTime.getMinutes();
@@ -874,16 +990,21 @@ export default function ScheduleScreen() {
     }
 
     const todayStr = formatToDateString(new Date());
-    if (startDate === todayStr) {
-      const now = new Date();
-      if (
-        sTime.getHours() < now.getHours() ||
-        (sTime.getHours() === now.getHours() && sTime.getMinutes() <= now.getMinutes())
-      ) {
-        errs.times = "Cannot create a slot for an old or past time today. Please choose an upcoming start time.";
+    const effectiveEnd = endDate || startDate;
+    if (!editingSlotId) {
+      if (startDate === todayStr) {
+        const now = new Date();
+        if (
+          sTime.getHours() < now.getHours() ||
+          (sTime.getHours() === now.getHours() && sTime.getMinutes() <= now.getMinutes())
+        ) {
+          errs.times = "Cannot create a slot for an old or past time today. Please choose an upcoming start time.";
+        }
+      } else if (startDate && startDate < todayStr) {
+        errs.dates = "Cannot create slots for past dates.";
       }
-    } else if (startDate && startDate < todayStr) {
-      errs.dates = "Cannot create slots for past dates.";
+    } else if (effectiveEnd && effectiveEnd < todayStr) {
+      errs.dates = "Cannot edit a slot that has already ended in the past.";
     }
 
     setFormErrors(errs);
@@ -981,8 +1102,13 @@ export default function ScheduleScreen() {
     const initialSport = coachRegisteredSports[0] || cleanSport(selectedSport) || 'Tennis';
     setSelectedSport(initialSport);
     setNewTitle(`${initialSport} Coaching`);
-    setStartDate('');
-    setEndDate('');
+    if (availableCalendarDates.length > 0) {
+      setStartDate(availableCalendarDates[0]);
+      setEndDate(availableCalendarDates.length > 1 ? availableCalendarDates[availableCalendarDates.length - 1] : '');
+    } else {
+      setStartDate('');
+      setEndDate('');
+    }
 
     const existingLocs = extractLocationsArray(locationsResponse);
     if (existingLocs.length > 0) {
@@ -1074,10 +1200,12 @@ export default function ScheduleScreen() {
                   <TouchableOpacity
                     key={day.iso}
                     disabled={isBusy}
-                    onPress={() => handleToggleDayAvailability(day.iso, day.available)}
+                    onPress={() => handleToggleDayAvailability(day)}
                     activeOpacity={0.8}
-                    className={`w-[58px] py-2.5 rounded-xl border items-center justify-center ${
-                      day.available
+                    className={`w-[60px] py-2.5 rounded-xl border items-center justify-center ${
+                      day.isToday
+                        ? 'bg-gray-100 border-gray-200 opacity-75'
+                        : day.available
                         ? 'bg-emerald-50 border-emerald-400'
                         : 'bg-[#F8FAFC] border-gray-200'
                     }`}
@@ -1265,7 +1393,13 @@ export default function ScheduleScreen() {
                     Session Sport
                   </Typography>
                   <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-row py-1">
-                    {availableSports.map((sp) => {
+                    {(() => {
+                      const baseList = [...availableSports];
+                      if (selectedSport && !baseList.some((sp) => cleanSport(sp).toLowerCase() === cleanSport(selectedSport).toLowerCase())) {
+                        baseList.unshift(selectedSport);
+                      }
+                      return baseList;
+                    })().map((sp) => {
                       const s = cleanSport(sp);
                       const isSelected = cleanSport(selectedSport).toLowerCase() === s.toLowerCase();
                       return (

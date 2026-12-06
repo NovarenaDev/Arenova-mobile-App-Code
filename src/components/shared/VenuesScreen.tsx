@@ -4,6 +4,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
 import { useRouter } from 'expo-router';
+import { safeGoBack } from '@/utils/navigation';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store';
@@ -170,13 +171,7 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
       <View className="px-4 pt-3 pb-3.5 bg-[#0B1E3D] flex-row justify-between items-center shadow-sm">
         {!isTab ? (
           <TouchableOpacity
-            onPress={() => {
-              try {
-                router.back();
-              } catch {
-                router.replace('/');
-              }
-            }}
+            onPress={() => safeGoBack('/')}
             className="p-2 -ml-2 mr-1"
           >
             <Ionicons name="arrow-back" size={24} color="#FFFFFF" />
