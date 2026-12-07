@@ -6,7 +6,7 @@
 const ERROR_CODE_MESSAGES: Record<string, string> = {
   // Checkout & Payment (400 / 403 / 409 / 503)
   CHECKOUT_SEAT_UNAVAILABLE: 'This slot or seat is no longer available. Please refresh slots and choose another.',
-  CHECKOUT_CUTOFF: 'Booking cutoff has passed for this session. Please select a later session.',
+  CHECKOUT_CUTOFF: 'Bookings close 1 hour before the session starts.',
   CHECKOUT_COACH_ASSIGNED: 'A coach assignment changed for this slot. Please refresh and try again.',
   CHECKOUT_SESSION_CHANGED: 'Session details have changed. Please refresh the slot before proceeding.',
   CHECKOUT_SESSION_CANCELLED: 'This session has been cancelled and can no longer be booked.',
@@ -31,11 +31,19 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
   VENUE_RULES_CHANGED: 'Venue rules changed. Please refresh available slots.',
   CHECKOUT_DISABLED: 'Prepaid checkout is currently unavailable. Please try again later.',
   CHECKOUT_POLICY_REQUIRED: 'Checkout is temporarily unavailable while booking policies are being updated.',
+  COURT_REQUIRED: 'Please select an available court for this session.',
+  COURT_ASSIGNMENT_INVALID: 'The selected court assignment is no longer valid. Please refresh slots.',
+  COURT_UNAVAILABLE: 'This court is currently unavailable. Please choose another court or time.',
+  COURT_TIME_CONFLICT: 'This court has a scheduling conflict at the selected time.',
+  PARTICIPANT_TIME_CONFLICT: 'The selected participant already has another session at this time.',
+  COURT_INDEX_MIGRATION_REQUIRED: 'Court booking is temporarily unavailable while maintenance completes.',
 
   // Attendance, Swaps, Disputes & Completion (404 / 409 / 503)
   V4_CODE_REJECTED: 'Invalid session code. Please double-check the 4-digit code (including leading zeros).',
   V4_START_WINDOW: 'Session check-in is only allowed from 15 minutes before until 15 minutes after the scheduled start.',
-  V4_GPS_OUTSIDE_VENUE: 'You appear to be outside the venue check-in radius (100 m). Please move closer to the venue.',
+  V4_GPS_OUTSIDE_VENUE: "Your selected location is outside the venue's allowed area.",
+  NO_ELIGIBLE_COACH: 'No eligible coach available for this slot.',
+  INDIVIDUAL_RESERVED: 'Already reserved for an individual session.',
   V4_GPS_UNAVAILABLE: 'Live GPS location is required. Please enable location services and try again.',
   V4_COMPLETION_EARLY: 'Session cannot be completed yet. At least 80% of the scheduled duration must elapse.',
   V4_CLOSE_WINDOW: 'The completion window for this session has closed.',

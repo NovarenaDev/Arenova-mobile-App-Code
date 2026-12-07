@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useRef } from 'react';
-import { View, ScrollView, TouchableOpacity, ActivityIndicator, Image, Alert, Linking, Share, Platform } from 'react-native';
+import { View, ScrollView, TouchableOpacity, ActivityIndicator, Image, Alert, Linking, Share, Platform, useWindowDimensions } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
@@ -9,11 +9,14 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore, showThemedModal } from '@/store';
 import * as Location from 'expo-location';
+import { getVenueGalleryImages, getVenuePrimaryImage } from '@/utils/venueImages';
 
 const UNAVAILABLE_REASON_MAP: Record<string, string> = {
-  NO_ELIGIBLE_COACH: 'No eligible coach nearby',
-  INDIVIDUAL_RESERVED: 'Reserved for 1-on-1 coaching',
-  CUTOFF_PASSED: 'Booking closed (within 1 hour of start)',
+  NO_ELIGIBLE_COACH: 'No eligible coach available for this slot.',
+  INDIVIDUAL_RESERVED: 'Already reserved for an individual session.',
+  V4_GPS_OUTSIDE_VENUE: "Your selected location is outside the venue's allowed area.",
+  CHECKOUT_CUTOFF: 'Bookings close 1 hour before the session starts.',
+  CUTOFF_PASSED: 'Bookings close 1 hour before the session starts.',
   FULL: 'Session is full',
   CLOSED: 'Venue closed',
 };
@@ -21,6 +24,7 @@ const UNAVAILABLE_REASON_MAP: Record<string, string> = {
 export default function VenueDetailsScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const { width: screenWidth } = useWindowDimensions();
   const { user, children: storeChildren } = useAuthStore();
   const { id, sport: paramSport, type: paramType, lat: paramLat, lng: paramLng } = useLocalSearchParams<{
     id: string;
@@ -39,6 +43,7 @@ export default function VenueDetailsScreen() {
   );
   const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split('T')[0]);
   const [selectedOccurrenceId, setSelectedOccurrenceId] = useState<string | null>(null);
+  const [selectedCourtId, setSelectedCourtId] = useState<string | null>(null);
   const [selectedCoachId, setSelectedCoachId] = useState<string | null>(null);
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
   const [isFavourite, setIsFavourite] = useState(false);
@@ -77,13 +82,33 @@ export default function VenueDetailsScreen() {
   }, [coords]);
 
   const { data: venueResponse, isLoading, error } = useQuery({
-    queryKey: ['venueDetail', id],
+    queryKey: ['venueDetail', id, coords?.lat, coords?.lng],
     queryFn: async () => {
       if (!id) return null;
+      if (coords) {
+        try {
+          const v2Res = await api.get(`/v2/venues/${id}`, { params: { lat: coords.lat, lng: coords.lng } });
+          if (v2Res.data?.data) return v2Res.data.data;
+        } catch (_) {}
+      }
       const res = await api.get(`/venues/${id}`);
       return res.data?.data || res.data;
     },
     enabled: !!id
+  });
+
+  const { data: myProfileResponse } = useQuery({
+    queryKey: ['mySelfProfile'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/users/me');
+        return res.data?.data || res.data || null;
+      } catch {
+        return null;
+      }
+    },
+    enabled: user?.role !== 'parent' && user?.role !== 'coach',
+    staleTime: 1000 * 60 * 5,
   });
 
   const { data: childrenResponse } = useQuery({
@@ -100,6 +125,17 @@ export default function VenueDetailsScreen() {
   });
 
   const venue = venueResponse;
+  const venueLatLng = useMemo(() => {
+    const pt = venue?.coaching?.point?.coordinates || venue?.point?.coordinates;
+    if (Array.isArray(pt) && pt.length >= 2) {
+      return { lat: Number(pt[1]), lng: Number(pt[0]) };
+    }
+    if (typeof venue?.latitude === 'number' && typeof venue?.longitude === 'number') {
+      return { lat: venue.latitude, lng: venue.longitude };
+    }
+    return null;
+  }, [venue]);
+  const effectiveCoords = coords || venueLatLng;
   const activeSport = selectedSport || (Array.isArray(venue?.sports) && venue.sports[0]) || 'Badminton';
 
   useEffect(() => {
@@ -118,12 +154,13 @@ export default function VenueDetailsScreen() {
         sub: c.age ? `Age ${c.age}` : 'Child',
       }));
     }
+    const selfId = myProfileResponse?._id || myProfileResponse?.id || user?.id || 'self';
     return [{
-      id: user?.id || 'self',
-      name: user?.name || 'Myself',
+      id: selfId,
+      name: myProfileResponse?.name || user?.name || 'Myself',
       sub: 'Player',
     }];
-  }, [user, childrenResponse, storeChildren]);
+  }, [user, childrenResponse, storeChildren, myProfileResponse]);
 
   useEffect(() => {
     if (!selectedParticipantId && participants.length > 0) {
@@ -134,11 +171,12 @@ export default function VenueDetailsScreen() {
   const dateRange = useMemo(() => {
     const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
     const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    return Array.from({ length: 7 }, (_, i) => {
+    return Array.from({ length: 14 }, (_, i) => {
       const d = new Date();
       d.setDate(d.getDate() + i);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       return {
-        iso: d.toISOString().split('T')[0],
+        iso,
         day: days[d.getDay()],
         label: `${months[d.getMonth()]} ${d.getDate()}`,
       };
@@ -149,9 +187,9 @@ export default function VenueDetailsScreen() {
   const toDate = dateRange[dateRange.length - 1]?.iso;
 
   const { data: datesData } = useQuery({
-    queryKey: ['venueAvailableDates', id, fromDate, toDate, activeSport, coachingType, coords?.lat, coords?.lng],
+    queryKey: ['venueAvailableDates', id, fromDate, toDate, activeSport, coachingType, effectiveCoords?.lat, effectiveCoords?.lng],
     queryFn: async () => {
-      if (!id || !coords) return null;
+      if (!id) return null;
       try {
         const res = await api.get(`/v2/venues/${id}/dates`, {
           params: {
@@ -159,8 +197,7 @@ export default function VenueDetailsScreen() {
             to: toDate,
             sport: activeSport,
             type: coachingType,
-            lat: coords.lat,
-            lng: coords.lng,
+            ...(effectiveCoords ? { lat: effectiveCoords.lat, lng: effectiveCoords.lng } : {}),
           }
         });
         return res.data?.data || res.data;
@@ -168,21 +205,20 @@ export default function VenueDetailsScreen() {
         return null;
       }
     },
-    enabled: !!id && !!coords && !!activeSport,
+    enabled: !!id && !!activeSport,
   });
 
   const { data: slotsData, isLoading: isLoadingSlots } = useQuery({
-    queryKey: ['venueSlotsV2', id, selectedDate, activeSport, coachingType, coords?.lat, coords?.lng],
+    queryKey: ['venueSlotsV2', id, selectedDate, activeSport, coachingType, effectiveCoords?.lat, effectiveCoords?.lng],
     queryFn: async () => {
-      if (!id || !coords || !selectedDate) return null;
+      if (!id || !selectedDate) return null;
       try {
         const res = await api.get(`/v2/venues/${id}/slots`, {
           params: {
             date: selectedDate,
             sport: activeSport,
             type: coachingType,
-            lat: coords.lat,
-            lng: coords.lng,
+            ...(effectiveCoords ? { lat: effectiveCoords.lat, lng: effectiveCoords.lng } : {}),
             includeUnavailable: true,
           }
         });
@@ -191,16 +227,16 @@ export default function VenueDetailsScreen() {
         return null;
       }
     },
-    enabled: !!id && !!coords && !!selectedDate && !!activeSport,
+    enabled: !!id && !!selectedDate && !!activeSport,
   });
 
   const { data: nearbyVenuesResponse } = useQuery({
-    queryKey: ['nearbyVenuesForSlotFallback', activeSport, coachingType, coords?.lat, coords?.lng],
+    queryKey: ['nearbyVenuesForSlotFallback', activeSport, coachingType, effectiveCoords?.lat, effectiveCoords?.lng],
     queryFn: async () => {
-      if (!coords) return [];
+      if (!effectiveCoords) return [];
       try {
         const res = await api.get('/v2/venues', {
-          params: { sport: activeSport, type: coachingType, lat: coords.lat, lng: coords.lng }
+          params: { sport: activeSport, type: coachingType, lat: effectiveCoords.lat, lng: effectiveCoords.lng }
         });
         const list = res.data?.data?.venues || res.data?.data || res.data || [];
         return Array.isArray(list) ? list.filter((v: any) => String(v.id || v._id) !== String(id)) : [];
@@ -208,14 +244,23 @@ export default function VenueDetailsScreen() {
         return [];
       }
     },
-    enabled: step === 'slots' && !!coords && !!activeSport,
+    enabled: step === 'slots' && !!effectiveCoords && !!activeSport,
   });
 
   const nearbyOpenVenues: any[] = Array.isArray(nearbyVenuesResponse) ? nearbyVenuesResponse : [];
 
-  const slotsList: any[] = Array.isArray(slotsData?.slots)
-    ? slotsData.slots
-    : (Array.isArray(slotsData) ? slotsData : []);
+  const slotsList: any[] = useMemo(() => {
+    const raw: any[] = Array.isArray(slotsData?.slots)
+      ? slotsData.slots
+      : (Array.isArray(slotsData) ? slotsData : []);
+    const seen = new Set<string>();
+    return raw.filter((s: any, i: number) => {
+      const key = `${s.occurrenceId || s._id || s.id || i}_${s.startAt || s.startTime || ''}_${s.endAt || s.endTime || ''}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [slotsData]);
 
   const datesMap = useMemo(() => {
     const map: Record<string, any> = {};
@@ -226,12 +271,59 @@ export default function VenueDetailsScreen() {
     return map;
   }, [datesData]);
 
+  useEffect(() => {
+    if (Object.keys(datesMap).length === 0) return;
+    const isBookableDay = (info: any) =>
+      !!info &&
+      (info.hasBookableSlots === true ||
+        Number(info.availableSlots || 0) + Number(info.joinableSlots || 0) > 0);
+    if (isBookableDay(datesMap[selectedDate])) return;
+    const firstAvailable = dateRange.find((d) => isBookableDay(datesMap[d.iso]));
+    if (firstAvailable && firstAvailable.iso !== selectedDate) {
+      setSelectedDate(firstAvailable.iso);
+      setSelectedOccurrenceId(null);
+    }
+  }, [datesMap, dateRange, selectedDate]);
+
   const selectedSlot = slotsList.find((s: any) => (s.occurrenceId || s._id || s.id) === selectedOccurrenceId);
-  const slotCoaches: any[] = Array.isArray(selectedSlot?.coaches) ? selectedSlot.coaches : [];
+  const slotCourts: any[] = Array.isArray(selectedSlot?.courts) ? selectedSlot.courts : [];
+  const selectedCourt = slotCourts.find((c: any) => String(c.courtId) === String(selectedCourtId)) || null;
+  const slotCoaches: any[] = selectedCourt
+    ? (selectedCourt.assignedCoach
+        ? [selectedCourt.assignedCoach]
+        : (Array.isArray(selectedCourt.coaches) ? selectedCourt.coaches : []))
+    : (Array.isArray(selectedSlot?.coaches) ? selectedSlot.coaches : []);
+
+  useEffect(() => {
+    if (!selectedSlot) {
+      setSelectedCourtId(null);
+      setSelectedCoachId(null);
+      return;
+    }
+    const courts = Array.isArray(selectedSlot.courts) ? selectedSlot.courts : [];
+    const bookableCourts = courts.filter((c: any) => c.bookable === true);
+    if (bookableCourts.length === 1) {
+      setSelectedCourtId(String(bookableCourts[0].courtId));
+    } else if (!bookableCourts.some((c: any) => String(c.courtId) === String(selectedCourtId))) {
+      setSelectedCourtId(null);
+    }
+  }, [selectedOccurrenceId, selectedSlot]);
 
   useEffect(() => {
     if (!selectedSlot) {
       setSelectedCoachId(null);
+      return;
+    }
+    if (selectedCourt) {
+      const assigned = selectedCourt.assignedCoach?.id || selectedCourt.assignedCoach?._id;
+      const cList = Array.isArray(selectedCourt.coaches) ? selectedCourt.coaches : [];
+      if (assigned) {
+        setSelectedCoachId(String(assigned));
+      } else if (cList.length > 0) {
+        setSelectedCoachId(String(cList[0].id || cList[0]._id || cList[0].coachId));
+      } else {
+        setSelectedCoachId(null);
+      }
       return;
     }
     if (selectedSlot.assignedCoachId || selectedSlot.coachId) {
@@ -239,7 +331,7 @@ export default function VenueDetailsScreen() {
     } else if (slotCoaches.length > 0) {
       setSelectedCoachId(slotCoaches[0]._id || slotCoaches[0].id || slotCoaches[0].coachId);
     }
-  }, [selectedOccurrenceId]);
+  }, [selectedOccurrenceId, selectedCourtId]);
 
   const formatIsoTime = (isoOrTime: string) => {
     if (!isoOrTime) return '';
@@ -257,8 +349,21 @@ export default function VenueDetailsScreen() {
       Alert.alert('Select a Slot', 'Please select an available session slot.');
       return;
     }
-    const occId = selectedSlot.occurrenceId || selectedSlot._id || selectedSlot.id;
-    const cId = selectedCoachId || selectedSlot.assignedCoachId || selectedSlot.coachId || slotCoaches[0]?._id || slotCoaches[0]?.id;
+    const occId = selectedCourt?.occurrenceId || selectedSlot.occurrenceId || selectedSlot._id || selectedSlot.id;
+    const courtIdVal = selectedCourt?.courtId ? String(selectedCourt.courtId) : (selectedSlot.courtId ? String(selectedSlot.courtId) : '');
+    const courtNameVal = selectedCourt?.courtName || selectedSlot.courtName || '';
+    if (!courtIdVal || (slotCourts.length > 0 && (!selectedCourt || selectedCourt.bookable !== true))) {
+      Alert.alert('Select a Court', 'Please select an available court for this session.');
+      return;
+    }
+    const cId =
+      selectedCoachId ||
+      selectedCourt?.assignedCoach?.id ||
+      selectedCourt?.assignedCoach?._id ||
+      selectedSlot.assignedCoachId ||
+      selectedSlot.coachId ||
+      slotCoaches[0]?._id ||
+      slotCoaches[0]?.id;
     if (!cId) {
       Alert.alert('Select Coach', 'Please select an eligible coach for this session.');
       return;
@@ -279,6 +384,8 @@ export default function VenueDetailsScreen() {
       pathname: '/payment',
       params: {
         occurrenceId: occId,
+        courtId: courtIdVal,
+        courtName: courtNameVal,
         coachId: cId,
         participantId: participant.id,
         studentName: participant.name,
@@ -298,18 +405,8 @@ export default function VenueDetailsScreen() {
     });
   };
 
-  const image = venue?.imageUrl || venue?.image || 'https://images.unsplash.com/photo-1517649763962-0c623266010b?w=800&auto=format&fit=crop&q=80';
-
-  const venueLatLng = useMemo(() => {
-    const pt = venue?.coaching?.point?.coordinates || venue?.point?.coordinates;
-    if (Array.isArray(pt) && pt.length >= 2) {
-      return { lat: Number(pt[1]), lng: Number(pt[0]) };
-    }
-    if (typeof venue?.latitude === 'number' && typeof venue?.longitude === 'number') {
-      return { lat: venue.latitude, lng: venue.longitude };
-    }
-    return null;
-  }, [venue]);
+  const galleryImages = useMemo(() => getVenueGalleryImages(venue), [venue]);
+  const image = galleryImages[0];
 
   const hoursSummary = useMemo(() => {
     const hrs = venue?.coaching?.hours || venue?.hours;
@@ -405,11 +502,11 @@ export default function VenueDetailsScreen() {
           <View className="px-4 pt-4">
             <View className="flex-row items-center justify-between mb-3">
               <Typography variant="h2" color="secondary" weight="bold" className="font-outfit-bold text-[22px]">
-                Select Slots
+                Book Court & Coach
               </Typography>
-              <View className="px-3.5 py-1.5 rounded-xl border border-gray-200 bg-white">
-                <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[12px]">
-                  {activeSport}
+              <View className="px-3 py-1.5 rounded-xl border border-gray-200 bg-white">
+                <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[11px]">
+                  {activeSport} • {coachingType === 'COMMUNITIES' ? 'Group' : '1-on-1'}
                 </Typography>
               </View>
             </View>
@@ -429,13 +526,20 @@ export default function VenueDetailsScreen() {
                       const isSel = selectedDate === d.iso;
                       const meta = datesMap[d.iso];
                       const availCount = meta ? Number((meta.availableSlots ?? meta.available ?? 0) + (meta.joinableSlots ?? meta.joinable ?? 0)) : null;
+                      const isDateUnavailable = Boolean(meta && (meta.hasBookableSlots === false || availCount === 0));
                       const dayNum = d.iso.split('-')[2];
 
                       return (
                         <TouchableOpacity
                           key={d.iso}
-                          onPress={() => { setSelectedDate(d.iso); setSelectedOccurrenceId(null); }}
-                          className="items-center min-w-[46px]"
+                          disabled={isDateUnavailable}
+                          onPress={() => {
+                            setSelectedDate(d.iso);
+                            setSelectedOccurrenceId(null);
+                            setSelectedCourtId(null);
+                            setSelectedCoachId(null);
+                          }}
+                          className={`items-center min-w-[46px] ${isDateUnavailable ? 'opacity-40' : ''}`}
                         >
                           <Typography
                             variant="caption"
@@ -509,45 +613,66 @@ export default function VenueDetailsScreen() {
               ) : slotsList.length === 0 ? (
                 <View className="bg-[#F8FAFC] rounded-xl p-4 items-center border border-gray-100">
                   <Typography variant="caption" color="muted" align="center" className="font-outfit">
-                    No open slots available for {activeSport} on this date.
+                    No court or time slots available for {activeSport} on this date. Try another date or coaching format above.
                   </Typography>
-                  <TouchableOpacity onPress={() => router.push({ pathname: '/search', params: { sport: activeSport } })} className="mt-2.5">
-                    <Typography variant="caption" weight="bold" className="font-outfit-bold" style={{ color: '#FF5100' }}>
-                      Browse Coaches Directly →
-                    </Typography>
-                  </TouchableOpacity>
                 </View>
               ) : (
                 <View className="gap-2.5">
                   {slotsList.map((slot: any, idx: number) => {
                     const occId = slot.occurrenceId || slot._id || slot.id || String(idx);
                     const availState = String(slot.availability || 'AVAILABLE').toUpperCase();
-                    const isDisabled = availState === 'UNAVAILABLE' || availState === 'BLOCKED' || availState === 'FULL' || !!slot.unavailableReason || !!slot.reason;
+                    const courtsArr = Array.isArray(slot.courts) ? slot.courts : [];
+                    const hasBookableCourt = courtsArr.length === 0 ? slot.bookable !== false : courtsArr.some((c: any) => c.bookable === true);
+                    const isDisabled =
+                      !hasBookableCourt ||
+                      availState === 'UNAVAILABLE' ||
+                      availState === 'BOOKED' ||
+                      availState === 'BOOKING_CLOSED' ||
+                      availState === 'TEMPORARILY_HELD' ||
+                      availState === 'BLOCKED' ||
+                      availState === 'FULL';
                     const isSel = selectedOccurrenceId === occId;
                     const priceNum = slot.pricePaise ? Math.round(slot.pricePaise / 100) : Number(slot.price ?? venueRate ?? 0);
-                    const reasonText = UNAVAILABLE_REASON_MAP[slot.reason || slot.unavailableReason || ''] || slot.reason || slot.unavailableReason || 'Unavailable';
+                    const reasonText = slot.message || UNAVAILABLE_REASON_MAP[slot.reason || slot.unavailableReason || ''] || slot.reason || 'Unavailable';
 
                     return (
                       <TouchableOpacity
                         key={occId}
                         disabled={isDisabled}
-                        onPress={() => setSelectedOccurrenceId(occId)}
+                        onPress={() => {
+                          setSelectedOccurrenceId(occId);
+                          setSelectedCourtId(null);
+                        }}
                         className={`p-3.5 rounded-xl border flex-row items-center justify-between ${
                           isDisabled
-                            ? 'bg-gray-100 border-gray-200 opacity-60'
+                            ? 'bg-gray-100 border-gray-200 opacity-65'
                             : isSel
                             ? 'bg-[#FFF8F4] border-[#FF5100]'
                             : 'bg-white border-gray-200'
                         }`}
                       >
                         <View className="flex-row items-center flex-1 mr-2">
-                          <View className={`w-2.5 h-2.5 rounded-full mr-3 ${isDisabled ? 'bg-gray-400' : isSel ? 'bg-[#FF5100]' : 'bg-emerald-500'}`} />
+                          <View
+                            className={`w-2.5 h-2.5 rounded-full mr-3 ${
+                              isDisabled
+                                ? (availState === 'TEMPORARILY_HELD' ? 'bg-orange-400' : availState === 'BOOKED' ? 'bg-gray-400' : 'bg-red-400')
+                                : isSel
+                                ? 'bg-[#FF5100]'
+                                : availState === 'JOINABLE'
+                                ? 'bg-amber-400'
+                                : 'bg-emerald-500'
+                            }`}
+                          />
                           <View className="flex-1">
                             <Typography variant="caption" weight="bold" className="font-outfit-bold text-[14px]" style={{ color: isDisabled ? '#6B7280' : '#0B1E3D' }}>
                               {formatIsoTime(slot.startAt || slot.startTime)} – {formatIsoTime(slot.endAt || slot.endTime)}
                             </Typography>
                             <Typography variant="caption" className="font-outfit text-[11px] text-gray-500 mt-0.5">
-                              {isDisabled ? reasonText : (availState === 'JOINABLE' ? 'Joinable Group Session' : 'Available')}
+                              {isDisabled
+                                ? reasonText
+                                : courtsArr.length > 0
+                                  ? `${courtsArr.filter((c: any) => c.bookable).length} court(s) open`
+                                  : (availState === 'JOINABLE' ? 'Joinable Group Session' : 'Available')}
                             </Typography>
                           </View>
                         </View>
@@ -560,7 +685,78 @@ export default function VenueDetailsScreen() {
                 </View>
               )}
 
-              {selectedSlot && slotCoaches.length > 0 && String(selectedSlot.availability || '').toUpperCase() !== 'JOINABLE' && (
+              {/* Mandatory Court Selection (when slot returns courts[]) */}
+              {selectedSlot && slotCourts.length > 0 && (
+                <View className="mt-4 pt-3 border-t border-gray-100">
+                  <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold mb-2">
+                    Choose Court (Required)
+                  </Typography>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    <View className="flex-row gap-2">
+                      {slotCourts.map((court: any) => {
+                        const cIdStr = String(court.courtId);
+                        const cAvail = String(court.availability || 'AVAILABLE').toUpperCase();
+                        const canBook = court.bookable === true;
+                        const isSel = String(selectedCourtId) === cIdStr;
+                        const badgeText =
+                          cAvail === 'AVAILABLE'
+                            ? 'Available'
+                            : cAvail === 'JOINABLE'
+                              ? 'Join Group'
+                              : cAvail === 'TEMPORARILY_HELD'
+                                ? 'Held'
+                                : cAvail === 'BOOKED'
+                                  ? 'Booked'
+                                  : cAvail === 'BOOKING_CLOSED'
+                                    ? 'Closed'
+                                    : 'Unavailable';
+
+                        return (
+                          <TouchableOpacity
+                            key={cIdStr}
+                            disabled={!canBook}
+                            onPress={() => setSelectedCourtId(cIdStr)}
+                            className={`px-3.5 py-2.5 rounded-xl border min-w-[118px] ${
+                              !canBook
+                                ? 'border-gray-200 bg-gray-100 opacity-65'
+                                : isSel
+                                  ? 'border-[#FF5100] bg-[#FFF8F4]'
+                                  : 'border-gray-200 bg-white'
+                            }`}
+                          >
+                            <View className="flex-row items-center justify-between mb-1">
+                              <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[12px]">
+                                {court.courtName || 'Court'}
+                              </Typography>
+                              {canBook && (
+                                <Ionicons name={isSel ? 'checkmark-circle' : 'ellipse-outline'} size={14} color={isSel ? '#FF5100' : '#9CA3AF'} />
+                              )}
+                            </View>
+                            <Typography
+                              variant="caption"
+                              weight="semibold"
+                              className="font-outfit-semibold text-[10px]"
+                              style={{
+                                color: cAvail === 'AVAILABLE'
+                                  ? '#059669'
+                                  : cAvail === 'JOINABLE'
+                                    ? '#D97706'
+                                    : cAvail === 'TEMPORARILY_HELD'
+                                      ? '#EA580C'
+                                      : '#DC2626',
+                              }}
+                            >
+                              {badgeText}
+                            </Typography>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+                </View>
+              )}
+
+              {selectedSlot && slotCoaches.length > 0 && String(selectedCourt?.availability || selectedSlot.availability || '').toUpperCase() !== 'JOINABLE' && (
                 <View className="mt-4 pt-3 border-t border-gray-100">
                   <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold mb-2">
                     Choose Coach
@@ -639,7 +835,7 @@ export default function VenueDetailsScreen() {
                   <View className="flex-row gap-3">
                     {nearbyOpenVenues.slice(0, 5).map((nv: any, nIdx: number) => {
                       const nvId = String(nv.id || nv._id || nIdx);
-                      const nvImg = nv.imageUrl || nv.image || 'https://images.unsplash.com/photo-1517649763962-0c623266010b?w=600&auto=format&fit=crop&q=80';
+                      const nvImg = getVenuePrimaryImage(nv, nIdx);
                       return (
                         <TouchableOpacity
                           key={nvId}
@@ -709,9 +905,29 @@ export default function VenueDetailsScreen() {
         className="flex-1"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 100, 120) }}
       >
-        {/* Hero Image with Floating Back, Favourite & Share Buttons (Screenshot 5) */}
+        {/* Hero Image Gallery with Floating Back, Favourite & Share Buttons */}
         <View className="h-60 bg-[#0B1E3D] relative">
-          <Image source={{ uri: image }} className="w-full h-full" resizeMode="cover" />
+          {galleryImages.length > 1 ? (
+            <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}>
+              {galleryImages.map((imgUrl, idx) => (
+                <Image
+                  key={`${imgUrl}-${idx}`}
+                  source={{ uri: imgUrl }}
+                  style={{ width: screenWidth, height: 240 }}
+                  resizeMode="cover"
+                />
+              ))}
+            </ScrollView>
+          ) : (
+            <Image source={{ uri: image }} className="w-full h-full" resizeMode="cover" />
+          )}
+          {galleryImages.length > 1 && (
+            <View className="absolute bottom-3 right-4 bg-black/55 px-2.5 py-1 rounded-full">
+              <Typography variant="caption" color="white" weight="semibold" className="font-outfit-semibold text-[10px]">
+                {galleryImages.length} Photos
+              </Typography>
+            </View>
+          )}
           <TouchableOpacity
             onPress={() => safeGoBack('/')}
             style={{ top: Math.max(insets.top + 8, 16) }}
@@ -805,12 +1021,13 @@ export default function VenueDetailsScreen() {
               </ScrollView>
             )}
 
+            {/* Coaching Format */}
             <Typography variant="caption" color="muted" weight="semibold" className="font-outfit-semibold mb-2">
               Coaching Format
             </Typography>
             <View className="flex-row bg-[#EEF3F9] rounded-full p-1">
               <TouchableOpacity
-                onPress={() => { setCoachingType('COMMUNITIES'); setSelectedOccurrenceId(null); }}
+                onPress={() => { setCoachingType('COMMUNITIES'); setSelectedOccurrenceId(null); setSelectedCourtId(null); setSelectedCoachId(null); }}
                 className={`flex-1 py-2 rounded-full items-center ${coachingType === 'COMMUNITIES' ? 'bg-[#0B1E3D]' : ''}`}
               >
                 <Typography variant="caption" weight="bold" className={`font-outfit-bold ${coachingType === 'COMMUNITIES' ? 'text-white' : 'text-gray-600'}`}>
@@ -818,7 +1035,7 @@ export default function VenueDetailsScreen() {
                 </Typography>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={() => { setCoachingType('OTHERS'); setSelectedOccurrenceId(null); }}
+                onPress={() => { setCoachingType('OTHERS'); setSelectedOccurrenceId(null); setSelectedCourtId(null); setSelectedCoachId(null); }}
                 className={`flex-1 py-2 rounded-full items-center ${coachingType === 'OTHERS' ? 'bg-[#0B1E3D]' : ''}`}
               >
                 <Typography variant="caption" weight="bold" className={`font-outfit-bold ${coachingType === 'OTHERS' ? 'text-white' : 'text-gray-600'}`}>
@@ -828,247 +1045,45 @@ export default function VenueDetailsScreen() {
             </View>
           </View>
 
-          {/* Participant Picker */}
-          <View className="bg-white rounded-2xl p-4 mb-3.5 border border-gray-100 shadow-sm">
-            <View className="flex-row items-center justify-between mb-2.5">
-              <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold">
-                Select Participant
+          {/* Venue Highlights */}
+          {Array.isArray(venue.amenities) && venue.amenities.length > 0 && (
+            <View className="bg-white rounded-2xl p-4 mb-3.5 border border-gray-100 shadow-sm">
+              <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold mb-2.5">
+                Facilities & Amenities
               </Typography>
-              {user?.role === 'parent' && (
-                <TouchableOpacity onPress={() => router.push('/(parent)/family/add-child')}>
-                  <Typography variant="caption" weight="bold" className="font-outfit-bold" style={{ color: '#FF5100' }}>
-                    + Add Child
-                  </Typography>
-                </TouchableOpacity>
-              )}
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View className="flex-row gap-2">
-                {participants.map((p) => {
-                  const isSel = selectedParticipantId === p.id;
-                  return (
-                    <TouchableOpacity
-                      key={p.id}
-                      onPress={() => setSelectedParticipantId(p.id)}
-                      className={`px-3.5 py-2 rounded-xl border flex-row items-center ${
-                        isSel ? 'border-[#FF5100] bg-[#FFF8F4]' : 'border-gray-200 bg-white'
-                      }`}
-                    >
-                      <View className="mr-2">
-                        <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold">{p.name}</Typography>
-                        <Typography variant="caption" color="muted" className="font-outfit text-[10px]">{p.sub}</Typography>
-                      </View>
-                      <Ionicons name={isSel ? 'checkmark-circle' : 'ellipse-outline'} size={18} color={isSel ? '#FF5100' : '#9CA3AF'} />
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </ScrollView>
-          </View>
-
-          {/* Select Slots Calendar Strip (Screenshot 3) */}
-          <View
-            onLayout={(e) => setSlotsSectionY(e.nativeEvent.layout.y)}
-            className="bg-white rounded-2xl p-4 mb-3.5 border border-gray-100 shadow-sm"
-          >
-            <View className="flex-row items-center justify-between mb-3">
-              <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold text-[17px]">
-                Select Slots
-              </Typography>
-              <View className="px-3 py-1 rounded-lg border border-gray-200 bg-[#F8FAFC]">
-                <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-[11px]">
-                  {activeSport}
-                </Typography>
-              </View>
-            </View>
-
-            <View className="flex-row items-center">
-              <View className="bg-[#FFF0E6] px-2 py-4 rounded-xl items-center justify-center mr-2.5">
-                <Typography variant="caption" weight="bold" className="font-outfit-bold text-[11px]" style={{ color: '#FF5100' }}>
-                  {activeMonthLabel}
-                </Typography>
-              </View>
-
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-1">
-                <View className="flex-row gap-2.5">
-                  {dateRange.map((d, index) => {
-                    const isSel = selectedDate === d.iso;
-                    const meta = datesMap[d.iso];
-                    const availCount = meta ? Number((meta.availableSlots ?? meta.available ?? 0) + (meta.joinableSlots ?? meta.joinable ?? 0)) : null;
-                    const dayNum = d.iso.split('-')[2];
-
-                    return (
-                      <TouchableOpacity
-                        key={d.iso}
-                        onPress={() => { setSelectedDate(d.iso); setSelectedOccurrenceId(null); }}
-                        className="items-center min-w-[46px]"
-                      >
-                        <Typography
-                          variant="caption"
-                          weight={isSel ? 'bold' : 'medium'}
-                          className="font-outfit text-[11px] mb-1.5"
-                          style={{ color: isSel ? '#0B1E3D' : '#64748B' }}
-                        >
-                          {index === 0 ? 'Today' : d.day}
-                        </Typography>
-                        <View
-                          className={`w-10 h-10 rounded-full items-center justify-center ${
-                            isSel ? 'bg-[#FF5100]' : 'bg-[#F8FAFC] border border-gray-200'
-                          }`}
-                        >
-                          <Typography
-                            variant="body2"
-                            weight="bold"
-                            className="font-outfit-bold text-[14px]"
-                            style={{ color: isSel ? '#FFFFFF' : '#0B1E3D' }}
-                          >
-                            {Number(dayNum)}
-                          </Typography>
-                        </View>
-                        {availCount !== null && availCount > 0 && (
-                          <View className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1" />
-                        )}
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-            </View>
-          </View>
-
-          {/* Time & Slot Timeline Picker (Screenshot 3) */}
-          <View className="bg-white rounded-2xl p-4 mb-3.5 border border-gray-100 shadow-sm">
-            <View className="flex-row items-center justify-between mb-3 pb-3 border-b border-gray-100">
-              <View className="bg-[#FFF8F4] px-3 py-2 rounded-xl flex-1 mr-2">
-                <Typography variant="caption" weight="bold" className="font-outfit-bold text-[10px] tracking-wider" style={{ color: '#FF5100' }}>
-                  TIME
-                </Typography>
-                <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[13px] mt-0.5">
-                  {selectedSlot
-                    ? `${formatIsoTime(selectedSlot.startAt || selectedSlot.startTime)} – ${formatIsoTime(selectedSlot.endAt || selectedSlot.endTime)}`
-                    : 'Choose an open slot below'}
-                </Typography>
-              </View>
-              <View className="px-3 py-2 rounded-xl border border-gray-200 bg-[#F8FAFC] items-center">
-                <Typography variant="caption" color="muted" className="font-outfit text-[10px]">
-                  Session
-                </Typography>
-                <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[12px]">
-                  {coachingType === 'COMMUNITIES' ? 'Group' : '1-on-1'}
-                </Typography>
-              </View>
-            </View>
-
-            {isLoadingSlots ? (
-              <ActivityIndicator color="#FF5100" className="my-5" />
-            ) : slotsList.length === 0 ? (
-              <View className="bg-[#F8FAFC] rounded-xl p-4 items-center border border-gray-100">
-                <Typography variant="caption" color="muted" align="center" className="font-outfit">
-                  No scheduled slots found for this date and format.
-                </Typography>
-                <TouchableOpacity onPress={() => router.push({ pathname: '/search', params: { sport: activeSport } })} className="mt-2.5">
-                  <Typography variant="caption" weight="bold" className="font-outfit-bold" style={{ color: '#FF5100' }}>
-                    Browse Coaches Directly →
-                  </Typography>
-                </TouchableOpacity>
-              </View>
-            ) : (
-              <View className="gap-2.5">
-                {slotsList.map((slot: any, idx: number) => {
-                  const occId = slot.occurrenceId || slot._id || slot.id || String(idx);
-                  const availState = String(slot.availability || 'AVAILABLE').toUpperCase();
-                  const isDisabled = availState === 'UNAVAILABLE' || availState === 'BLOCKED' || availState === 'FULL' || !!slot.unavailableReason || !!slot.reason;
-                  const isSel = selectedOccurrenceId === occId;
-                  const priceNum = slot.pricePaise ? Math.round(slot.pricePaise / 100) : Number(slot.price ?? venueRate ?? 0);
-                  const reasonText = UNAVAILABLE_REASON_MAP[slot.reason || slot.unavailableReason || ''] || slot.reason || slot.unavailableReason || 'Unavailable';
-
-                  return (
-                    <TouchableOpacity
-                      key={occId}
-                      disabled={isDisabled}
-                      onPress={() => setSelectedOccurrenceId(occId)}
-                      className={`p-3.5 rounded-xl border flex-row items-center justify-between ${
-                        isDisabled
-                          ? 'bg-gray-100 border-gray-200 opacity-60'
-                          : isSel
-                          ? 'bg-[#FFF8F4] border-[#FF5100]'
-                          : 'bg-white border-gray-200'
-                      }`}
-                    >
-                      <View className="flex-row items-center flex-1 mr-2">
-                        <View className={`w-2.5 h-2.5 rounded-full mr-3 ${isDisabled ? 'bg-gray-400' : isSel ? 'bg-[#FF5100]' : 'bg-emerald-500'}`} />
-                        <View className="flex-1">
-                          <Typography variant="caption" weight="bold" className="font-outfit-bold text-[14px]" style={{ color: isDisabled ? '#6B7280' : '#0B1E3D' }}>
-                            {formatIsoTime(slot.startAt || slot.startTime)} – {formatIsoTime(slot.endAt || slot.endTime)}
-                          </Typography>
-                          <Typography variant="caption" className="font-outfit text-[11px] text-gray-500 mt-0.5">
-                            {isDisabled ? reasonText : (availState === 'JOINABLE' ? 'Joinable Group Session' : 'Available')}
-                          </Typography>
-                        </View>
-                      </View>
-                      <Typography variant="subtitle2" weight="bold" className="font-outfit-bold text-[14px]" style={{ color: isDisabled ? '#9CA3AF' : '#FF5100' }}>
-                        {priceNum > 0 ? `₹${priceNum}` : ''}
-                      </Typography>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            )}
-
-            {selectedSlot && slotCoaches.length > 0 && String(selectedSlot.availability || '').toUpperCase() !== 'JOINABLE' && (
-              <View className="mt-4 pt-3 border-t border-gray-100">
-                <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold mb-2">
-                  Choose Coach
-                </Typography>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                  <View className="flex-row gap-2">
-                    {slotCoaches.map((c: any) => {
-                      const cid = c._id || c.id || c.coachId;
-                      const isSel = selectedCoachId === cid;
-                      return (
-                        <TouchableOpacity
-                          key={cid}
-                          onPress={() => setSelectedCoachId(cid)}
-                          className={`px-3 py-2 rounded-xl border flex-row items-center ${
-                            isSel ? 'border-[#FF5100] bg-[#FFF8F4]' : 'border-gray-200 bg-white'
-                          }`}
-                        >
-                          <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold mr-1.5">
-                            {c.name || 'Coach'}
-                          </Typography>
-                          <Ionicons name={isSel ? 'checkmark-circle' : 'ellipse-outline'} size={15} color={isSel ? '#FF5100' : '#9CA3AF'} />
-                        </TouchableOpacity>
-                      );
-                    })}
+              <View className="flex-row flex-wrap gap-2">
+                {venue.amenities.map((am: string, idx: number) => (
+                  <View key={`${am}-${idx}`} className="px-3 py-1.5 rounded-xl bg-[#F8FAFC] border border-gray-200">
+                    <Typography variant="caption" color="secondary" className="font-outfit text-[11px]">
+                      {am}
+                    </Typography>
                   </View>
-                </ScrollView>
+                ))}
               </View>
-            )}
-          </View>
+            </View>
+          )}
         </View>
       </ScrollView>
 
-      {/* Bottom Sticky CTA (Screenshot 5 & 3) */}
+      {/* Bottom Sticky CTA */}
       <View
         className="absolute bottom-0 left-0 right-0 bg-white border-t border-gray-200 px-5 pt-3 flex-row items-center justify-between shadow-2xl z-20"
         style={{ paddingBottom: Math.max(insets.bottom + 12, 18) }}
       >
         <View>
           <Typography variant="caption" color="muted" className="font-outfit">
-            {selectedSlot ? 'Total Rate' : 'Starting From'}
+            Starting From
           </Typography>
           <Typography variant="h3" color="primary" weight="bold" className="font-outfit-bold">
-            {selectedSlot?.pricePaise
-              ? `₹${Math.round(selectedSlot.pricePaise / 100)}`
-              : venueRate !== undefined ? `₹${venueRate}` : 'Select slot'}
+            {venueRate !== undefined ? `₹${venueRate}` : 'Available'}
           </Typography>
         </View>
 
         <Button
-          title="Book Now!"
+          title="Select Court & Time"
           onPress={() => setStep('slots')}
           fullWidth={false}
-          className="px-8"
+          className="px-6"
         />
       </View>
     </SafeAreaView>

@@ -31,13 +31,22 @@ export default function IndividualTabLayout() {
         headerShown: false, 
         tabBarActiveTintColor: '#FF5100',
         tabBarInactiveTintColor: '#9CA3AF',
+        tabBarActiveBackgroundColor: '#FFF0E6',
+        tabBarAllowFontScaling: false,
+        tabBarItemStyle: {
+          borderRadius: 12,
+          marginHorizontal: 1,
+          marginVertical: 3,
+          paddingHorizontal: 0,
+        },
         tabBarStyle: {
           backgroundColor: '#FFFFFF',
           borderTopColor: '#F3F4F6',
           borderTopWidth: 1,
           height: barHeight,
           paddingBottom: bottomPadding,
-          paddingTop: 8,
+          paddingTop: 6,
+          paddingHorizontal: 4,
           elevation: 8,
           shadowColor: '#0F2C59',
           shadowOffset: { width: 0, height: -4 },
@@ -45,9 +54,9 @@ export default function IndividualTabLayout() {
           shadowRadius: 12,
         },
         tabBarLabelStyle: {
-          fontSize: 11,
+          fontSize: 10,
           fontWeight: '600',
-          marginBottom: 4,
+          marginBottom: 2,
         },
       }}
     >
@@ -55,35 +64,35 @@ export default function IndividualTabLayout() {
         name="individual-dashboard" 
         options={{ 
           title: 'Home',
-          tabBarIcon: ({ color }) => <Ionicons name="home-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? 'home' : 'home-outline'} size={20} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
       <Tabs.Screen 
         name="venues" 
         options={{ 
           title: 'Venues',
-          tabBarIcon: ({ color }) => <Ionicons name="location-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? 'location' : 'location-outline'} size={20} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
       <Tabs.Screen 
         name="activity" 
         options={{ 
           title: 'Bookings',
-          tabBarIcon: ({ color }) => <Ionicons name="calendar-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? 'calendar' : 'calendar-outline'} size={20} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
       <Tabs.Screen 
         name="tournaments" 
         options={{ 
           title: 'Tournaments',
-          tabBarIcon: ({ color }) => <Ionicons name="trophy-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? 'trophy' : 'trophy-outline'} size={20} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
       <Tabs.Screen 
         name="profile"
         options={{ 
           title: 'Profile',
-          tabBarIcon: ({ color }) => <Ionicons name="person-outline" size={24} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? 'person' : 'person-outline'} size={20} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
     </Tabs>

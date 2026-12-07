@@ -78,25 +78,44 @@ export default function SessionSummaryScreen() {
 
   const queryClient = useQueryClient();
 
-  const handleDownloadInvoice = async () => {
+  const handleDownloadInvoice = async (explicitInvoiceId?: string) => {
     setIsDownloadingInvoice(true);
     try {
-      let invoiceId = existingBooking?.invoiceId || existingBooking?.invoice?._id || existingBooking?.invoice?.id;
+      let invoiceId = explicitInvoiceId || existingBooking?.invoiceId || existingBooking?.invoice?._id || existingBooking?.invoice?.id;
+      let matchedInvoice: any = null;
 
       if (!invoiceId) {
-        const invoicesRes = await api.get('/invoices/my', { params: { type: 'session_booking', limit: 20 } }).catch(() => null);
-        const invoiceList = invoicesRes?.data?.data || invoicesRes?.data || [];
-        const match = invoiceList.find((inv: any) => 
-          inv.bookingId === id || inv.booking?._id === id || inv.slotId === existingBooking?.slot?._id
-        ) || invoiceList[0];
+        const [v4InvRes, legacyInvRes] = await Promise.all([
+          api.get('/invoices/my', { params: { type: 'v4_coaching_booking', limit: 20 } }).catch(() => null),
+          api.get('/invoices/my', { params: { type: 'session_booking', limit: 20 } }).catch(() => null),
+        ]);
+        const v4List = v4InvRes?.data?.data || v4InvRes?.data || [];
+        const legacyList = legacyInvRes?.data?.data || legacyInvRes?.data || [];
+        const combined = [
+          ...(Array.isArray(v4List) ? v4List : []),
+          ...(Array.isArray(legacyList) ? legacyList : []),
+        ];
 
-        if (match) {
-          invoiceId = match._id || match.id;
+        matchedInvoice = combined.find((inv: any) =>
+          String(inv.v4BookingId || '') === String(id) ||
+          String(inv.bookingId || '') === String(id) ||
+          String(inv.booking?._id || '') === String(id) ||
+          (existingBooking?.slot?._id && String(inv.slotId || '') === String(existingBooking.slot._id))
+        );
+
+        if (matchedInvoice) {
+          invoiceId = matchedInvoice._id || matchedInvoice.id;
         }
       }
 
       if (!invoiceId) {
-        Alert.alert('Invoice Generating', 'Your invoice is being processed. It will be ready shortly.');
+        Alert.alert('Preparing Invoice', 'Your invoice is being prepared and will be ready shortly.');
+        setIsDownloadingInvoice(false);
+        return;
+      }
+
+      if (matchedInvoice && matchedInvoice.downloadReady === false) {
+        Alert.alert('Preparing Invoice', 'Your invoice PDF is still being generated. Please try again in a moment.');
         setIsDownloadingInvoice(false);
         return;
       }
@@ -113,7 +132,7 @@ export default function SessionSummaryScreen() {
       setIsDownloadingInvoice(false);
     } catch (err: any) {
       setIsDownloadingInvoice(false);
-      Alert.alert('Invoice', err?.response?.data?.message || 'Invoice will be ready shortly.');
+      Alert.alert('Invoice', getFriendlyApiErrorMessage(err, 'Invoice will be ready shortly.'));
     }
   };
 
@@ -293,8 +312,13 @@ export default function SessionSummaryScreen() {
     queryFn: async () => {
       try {
         if (existingBooking?.refundRequestId) {
-          const res = await api.get(`/refunds/${existingBooking.refundRequestId}`);
-          return res.data?.data || res.data;
+          try {
+            const v2Res = await api.get(`/v2/refunds/${existingBooking.refundRequestId}`);
+            return v2Res.data?.data || v2Res.data;
+          } catch {
+            const res = await api.get(`/refunds/${existingBooking.refundRequestId}`);
+            return res.data?.data || res.data;
+          }
         }
         const resList = await api.get('/refunds/my', {
           params: { sourceType: 'SESSION', page: 1, limit: 20 },
@@ -553,7 +577,7 @@ export default function SessionSummaryScreen() {
                     {isCoach ? resolvedSport : (resolvedSessionTitle || resolvedSport)}
                   </Typography>
                   <Typography variant="caption" color="text" className="font-outfit text-gray-500">
-                    {resolvedLocation}
+                    {resolvedLocation}{existingBooking?.courtName ? ` · ${existingBooking.courtName}` : ''}
                   </Typography>
                 </View>
               </View>
@@ -744,6 +768,17 @@ export default function SessionSummaryScreen() {
                       Reference: {String(refundInfo.providerRefundId)}
                     </Typography>
                   ) : null}
+                  {refundInfo?.invoiceId ? (
+                    <TouchableOpacity
+                      onPress={() => handleDownloadInvoice(String(refundInfo.invoiceId))}
+                      className="mt-2.5 self-start flex-row items-center bg-[#FFF0E6] px-3 py-1.5 rounded-full"
+                    >
+                      <Ionicons name="document-text-outline" size={14} color="#FF5100" />
+                      <Typography variant="caption" weight="bold" className="font-outfit-bold text-[11px] ml-1.5" style={{ color: '#FF5100' }}>
+                        View Original Invoice
+                      </Typography>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
               );
             })()}
@@ -764,7 +799,7 @@ export default function SessionSummaryScreen() {
                   </View>
                 </View>
                 <TouchableOpacity
-                  onPress={handleDownloadInvoice}
+                  onPress={() => handleDownloadInvoice()}
                   disabled={isDownloadingInvoice}
                   className="px-4 py-2 bg-primary rounded-xl flex-row items-center active:opacity-80"
                 >

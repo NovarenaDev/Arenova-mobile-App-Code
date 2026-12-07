@@ -1,11 +1,13 @@
-import React, { useEffect } from 'react';
-import { View, ScrollView, TouchableOpacity, Alert } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { View, ScrollView, TouchableOpacity, Alert, ActivityIndicator, Linking } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useAuthStore, showThemedModal } from '@/store';
 import { useQueryClient } from '@tanstack/react-query';
+import { api } from '@/services/api';
+import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
 
 export default function BookingConfirmedScreen() {
   const insets = useSafeAreaInsets();
@@ -42,6 +44,8 @@ export default function BookingConfirmedScreen() {
     date, 
     time, 
     location,
+    venueName,
+    courtName,
     amount, 
     txnId,
     sessionTitle
@@ -54,17 +58,69 @@ export default function BookingConfirmedScreen() {
     date?: string;
     time?: string;
     location?: string;
+    venueName?: string;
+    courtName?: string;
     amount?: string;
     txnId?: string;
     sessionTitle?: string;
   }>();
+
+  const [isDownloadingInvoice, setIsDownloadingInvoice] = useState(false);
+
+  const handleDownloadInvoice = async () => {
+    setIsDownloadingInvoice(true);
+    try {
+      const [v4InvRes, legacyInvRes] = await Promise.all([
+        api.get('/invoices/my', { params: { type: 'v4_coaching_booking', limit: 20 } }).catch(() => null),
+        api.get('/invoices/my', { params: { type: 'session_booking', limit: 20 } }).catch(() => null),
+      ]);
+      const v4List = v4InvRes?.data?.data || v4InvRes?.data || [];
+      const legacyList = legacyInvRes?.data?.data || legacyInvRes?.data || [];
+      const combined = [
+        ...(Array.isArray(v4List) ? v4List : []),
+        ...(Array.isArray(legacyList) ? legacyList : []),
+      ];
+      const matched = combined.find((inv: any) =>
+        (bookingId && (
+          String(inv.v4BookingId || '') === String(bookingId) ||
+          String(inv.bookingId || '') === String(bookingId) ||
+          String(inv.booking?._id || '') === String(bookingId)
+        ))
+      ) || combined[0];
+
+      const invoiceId = matched?._id || matched?.id;
+      if (!invoiceId) {
+        Alert.alert('Preparing Invoice', 'Your transaction invoice is being generated and will be available in Booking Details shortly.');
+        setIsDownloadingInvoice(false);
+        return;
+      }
+      if (matched?.downloadReady === false) {
+        Alert.alert('Preparing Invoice', 'Your invoice PDF is still being generated. Please try again in a moment.');
+        setIsDownloadingInvoice(false);
+        return;
+      }
+
+      const downloadRes = await api.get(`/invoices/${invoiceId}/download`);
+      const pdfUrl = downloadRes?.data?.data?.url || downloadRes?.data?.url;
+      if (!pdfUrl) {
+        Alert.alert('Preparing Invoice', 'Invoice download link is not ready yet. Please check Booking Details in a moment.');
+        setIsDownloadingInvoice(false);
+        return;
+      }
+      await Linking.openURL(pdfUrl);
+    } catch (err: any) {
+      Alert.alert('Invoice Unavailable', getFriendlyApiErrorMessage(err, 'Could not download invoice right now.'));
+    } finally {
+      setIsDownloadingInvoice(false);
+    }
+  };
 
   const displayCoachName = coachName || 'Coach';
   const displayStudentName = studentName || (user?.role === 'parent' ? 'Child' : user?.name || 'Player');
   const displaySport = sessionTitle || sport || 'Sports';
   const displayDate = date || 'Confirmed Date';
   const displayTime = time || 'Scheduled Slot';
-  const displayLocation = location || 'Training Venue';
+  const displayLocation = venueName || location || 'Training Venue';
   const displayAmount = amount || '0';
   const displayTxnId = txnId || ("TXN" + Math.random().toString(36).substring(2, 10).toUpperCase());
 
@@ -156,10 +212,10 @@ export default function BookingConfirmedScreen() {
               <Ionicons name="location-outline" size={16} color="#9CA3AF" className="mr-2 mt-0.5" />
               <View>
                 <Typography variant="caption" color="text" className="mb-1 opacity-80 font-outfit">
-                  Location
+                  Venue{courtName ? ' & Court' : ''}
                 </Typography>
                 <Typography variant="body2" color="text" weight="bold" className="font-outfit-bold">
-                  {displayLocation}
+                  {courtName ? `${displayLocation} • ${courtName}` : displayLocation}
                 </Typography>
               </View>
             </View>
@@ -218,6 +274,24 @@ export default function BookingConfirmedScreen() {
         </View>
 
         <View className="space-y-4 pb-10">
+          {bookingId ? (
+            <TouchableOpacity
+              onPress={handleDownloadInvoice}
+              disabled={isDownloadingInvoice}
+              className="w-full h-14 bg-[#FFF8F4] rounded-full items-center justify-center border border-[#FF5100] mb-3 flex-row"
+            >
+              {isDownloadingInvoice ? (
+                <ActivityIndicator size="small" color="#FF5100" />
+              ) : (
+                <>
+                  <Ionicons name="document-text-outline" size={18} color="#FF5100" />
+                  <Typography variant="subtitle1" weight="bold" className="font-outfit-bold ml-2" style={{ color: '#FF5100' }}>
+                    Download Transaction Invoice
+                  </Typography>
+                </>
+              )}
+            </TouchableOpacity>
+          ) : null}
           {bookingId ? (
             <View className="mb-3">
               <Button 

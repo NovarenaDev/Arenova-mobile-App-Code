@@ -49,6 +49,8 @@ export default function PaymentScreen() {
             date: date || 'Scheduled Date',
             time: time || 'Time TBD',
             location: location || '',
+            venueName: venueName || '',
+            courtName: courtName || '',
             amount: computedTotal.toString(),
           }
         });
@@ -87,6 +89,8 @@ export default function PaymentScreen() {
   const { 
     slotId, 
     occurrenceId,
+    courtId,
+    courtName,
     participantId,
     lat,
     lng,
@@ -115,6 +119,8 @@ export default function PaymentScreen() {
   } = useLocalSearchParams<{ 
     slotId?: string; 
     occurrenceId?: string;
+    courtId?: string;
+    courtName?: string;
     venueId?: string;
     venueConfirmed?: string;
     participantId?: string;
@@ -213,6 +219,18 @@ export default function PaymentScreen() {
 
     try {
       if (occurrenceId) {
+        if (!courtId) {
+          setIsProcessing(false);
+          payInFlightRef.current = false;
+          showThemedModal({
+            title: 'Court Selection Required',
+            message: 'Please go back and select an available court for this time slot.',
+            variant: 'warning',
+            iconName: 'alert-circle-outline',
+            confirmText: 'OK'
+          });
+          return;
+        }
         if (holdInfo?.orderId) {
           try {
             const checkRes = await api.get(`/v2/bookings/orders/${holdInfo.orderId}`);
@@ -230,6 +248,8 @@ export default function PaymentScreen() {
                   date: date || 'Scheduled Date',
                   time: time || 'Time TBD',
                   location: location || '',
+                  venueName: venueName || '',
+                  courtName: courtName || '',
                   amount: computedTotal.toString(),
                 }
               });
@@ -240,6 +260,7 @@ export default function PaymentScreen() {
 
         const v2OrderPayload: any = {
           occurrenceId,
+          courtId,
           coachId: coachId || '',
           participantId: participantId || childId || user?.id || '',
           idempotencyKey,
@@ -272,6 +293,8 @@ export default function PaymentScreen() {
                 date: date || 'Scheduled Date',
                 time: time || 'Time TBD',
                 location: location || '',
+                venueName: venueName || '',
+                courtName: courtName || '',
                 amount: computedTotal.toString(),
               }
             });
@@ -388,6 +411,8 @@ export default function PaymentScreen() {
               date: date || 'Scheduled Date',
               time: time || 'Time TBD',
               location: location || '',
+              venueName: venueName || '',
+              courtName: courtName || '',
               amount: computedTotal.toString(),
               txnId: data.razorpay_payment_id
             }
@@ -436,6 +461,8 @@ export default function PaymentScreen() {
             date: date || 'Scheduled Date',
             time: time || 'Time TBD',
             location: location || '',
+            venueName: venueName || '',
+            courtName: courtName || '',
             amount: computedTotal.toString(),
             txnId: data.razorpay_payment_id
           }
@@ -892,7 +919,7 @@ export default function PaymentScreen() {
               </View>
               <View className="flex-1 mr-2">
                 <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[13px]" numberOfLines={1}>
-                  {venueName || location || 'Venue Not Selected'}
+                  {venueName || location || 'Venue Not Selected'}{courtName ? ` · ${courtName}` : ''}
                 </Typography>
                 <View className="flex-row items-center mt-0.5">
                   <Ionicons name="navigate-outline" size={12} color="#64748B" />

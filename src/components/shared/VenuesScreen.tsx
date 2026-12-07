@@ -9,6 +9,8 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store';
 import * as Location from 'expo-location';
+import { NotificationBellButton } from '@/components/shared/NotificationBellButton';
+import { getVenuePrimaryImage } from '@/utils/venueImages';
 
 const DEFAULT_VENUE_IMAGES = [
   'https://images.unsplash.com/photo-1517649763962-0c623266010b?w=800&auto=format&fit=crop&q=80',
@@ -41,34 +43,61 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
   useEffect(() => {
     if (isCoach) return;
     let mounted = true;
+    const applyCoords = async (latitude: number, longitude: number) => {
+      if (!mounted) return;
+      setCoords({ lat: latitude, lng: longitude });
+      try {
+        const rev = await Location.reverseGeocodeAsync({ latitude, longitude });
+        if (mounted && rev?.[0]) {
+          const city = (rev[0].city || rev[0].region || '').trim();
+          const areaRaw = (rev[0].district || rev[0].subregion || '').trim();
+          const isSame = !areaRaw || !city || areaRaw.toLowerCase() === city.toLowerCase() || city.toLowerCase().includes(areaRaw.toLowerCase());
+          if (!isSame) {
+            setCityLabel(`${areaRaw}, ${city}`);
+          } else if (city || areaRaw) {
+            setCityLabel(city || areaRaw);
+          }
+        }
+      } catch (_) {}
+    };
     (async () => {
       try {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status === 'granted') {
+          const lastKnown = await Location.getLastKnownPositionAsync().catch(() => null);
+          if (lastKnown?.coords) {
+            applyCoords(lastKnown.coords.latitude, lastKnown.coords.longitude);
+          }
           const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
           if (mounted && pos?.coords) {
-            setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-            try {
-              const rev = await Location.reverseGeocodeAsync({
-                latitude: pos.coords.latitude,
-                longitude: pos.coords.longitude,
-              });
-              if (mounted && rev?.[0]) {
-                const area = rev[0].subregion || rev[0].district || rev[0].city;
-                const city = rev[0].city || rev[0].region;
-                if (area && city && area !== city) {
-                  setCityLabel(`${area}, ${city}`);
-                } else if (city || area) {
-                  setCityLabel(city || area || 'Nearby');
-                }
-              }
-            } catch (_) {}
+            applyCoords(pos.coords.latitude, pos.coords.longitude);
           }
         }
       } catch (_) {}
     })();
     return () => { mounted = false; };
   }, [isCoach]);
+
+  const { data: activeSportsApi = [] } = useQuery({
+    queryKey: ['activeSportsList'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/sports');
+        const list = res.data?.data || res.data || [];
+        return Array.isArray(list) ? list.map((s: any) => (typeof s === 'string' ? s : s?.name)).filter(Boolean) : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 1000 * 60 * 10,
+  });
+
+  const sportsFilterOptions = useMemo(() => {
+    if (Array.isArray(activeSportsApi) && activeSportsApi.length > 0) {
+      return ['All', ...activeSportsApi];
+    }
+    return SPORTS_FILTERS;
+  }, [activeSportsApi]);
 
   const { data: venuesData, isLoading, refetch, isRefetching } = useQuery({
     queryKey: ['activeVenues', isCoach, coachSport, selectedSport, coachingType, coords?.lat, coords?.lng],
@@ -85,18 +114,32 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
 
       if (coords) {
         try {
-          const params: any = {
-            type: coachingType,
-            lat: coords.lat,
-            lng: coords.lng,
-          };
-          if (selectedSport !== 'All') {
-            params.sport = selectedSport;
-          }
-          const res = await api.get('/v2/venues', { params });
-          const list = res.data?.data?.venues || res.data?.data || res.data?.venues || res.data;
-          if (Array.isArray(list)) {
-            return list;
+          if (selectedSport === 'All') {
+            const usp = new URLSearchParams();
+            usp.append('lat', String(coords.lat));
+            usp.append('lng', String(coords.lng));
+            usp.append('mode', 'advanced');
+            usp.append('types', coachingType);
+            usp.append('page', '1');
+            usp.append('limit', '20');
+            const advRes = await api.get(`/v2/venues?${usp.toString()}`);
+            const advList = advRes.data?.data?.venues || advRes.data?.data;
+            if (Array.isArray(advList)) {
+              return advList;
+            }
+          } else {
+            const res = await api.get('/v2/venues', {
+              params: {
+                type: coachingType,
+                lat: coords.lat,
+                lng: coords.lng,
+                sport: selectedSport,
+              },
+            });
+            const list = res.data?.data?.venues || res.data?.data || res.data?.venues || res.data;
+            if (Array.isArray(list)) {
+              return list;
+            }
           }
         } catch (_) {}
       }
@@ -130,7 +173,7 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
   };
 
   const filteredVenues = useMemo(() => {
-    return rawVenues.filter((v: any, idx: number) => {
+    const filtered = rawVenues.filter((v: any, idx: number) => {
       const vId = String(v._id || v.id || v.venueId || idx);
       if (showFavouritesOnly && !favouriteIds[vId]) return false;
 
@@ -144,6 +187,12 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
         sportList.some((s: string) => s.toLowerCase() === selectedSport.toLowerCase());
 
       return (nameMatch || locationMatch) && sportMatch;
+    });
+
+    return [...filtered].sort((a: any, b: any) => {
+      const distA = typeof a.distanceKm === 'number' ? a.distanceKm : (typeof a.distanceMeters === 'number' ? a.distanceMeters / 1000 : Number.POSITIVE_INFINITY);
+      const distB = typeof b.distanceKm === 'number' ? b.distanceKm : (typeof b.distanceMeters === 'number' ? b.distanceMeters / 1000 : Number.POSITIVE_INFINITY);
+      return distA - distB;
     });
   }, [rawVenues, searchQuery, selectedSport, showFavouritesOnly, favouriteIds]);
 
@@ -199,12 +248,10 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
             <Ionicons name="refresh" size={18} color="#FF5100" />
           </TouchableOpacity>
           {!isCoach && (
-            <TouchableOpacity
-              onPress={() => router.push('/notifications' as any)}
-              className="w-9 h-9 bg-white/10 rounded-full items-center justify-center"
-            >
-              <Ionicons name="notifications-outline" size={18} color="#FFFFFF" />
-            </TouchableOpacity>
+            <NotificationBellButton
+              size={18}
+              className="w-9 h-9 bg-white/10 rounded-full items-center justify-center relative"
+            />
           )}
         </View>
       </View>
@@ -407,7 +454,7 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
                 : (venue.pricePerHour !== undefined ? `INR ${venue.pricePerHour} Onwards` : 'View Slots');
               const numericRating = Number(venue.rating ?? 0);
               const ratingLabel = numericRating > 0 ? numericRating.toFixed(1) : 'Verified';
-              const image = venue.imageUrl || venue.image || DEFAULT_VENUE_IMAGES[idx % DEFAULT_VENUE_IMAGES.length];
+              const image = getVenuePrimaryImage(venue, idx);
               const sportList: string[] = Array.isArray(venue.sports) ? venue.sports : (venue.sport ? [venue.sport] : []);
               const isFav = Boolean(favouriteIds[vId]);
 
@@ -520,7 +567,7 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
               Select Sport
             </Typography>
             <View className="flex-row flex-wrap gap-2 mb-4">
-              {SPORTS_FILTERS.map((sp) => {
+              {sportsFilterOptions.map((sp) => {
                 const isSel = selectedSport === sp;
                 return (
                   <TouchableOpacity

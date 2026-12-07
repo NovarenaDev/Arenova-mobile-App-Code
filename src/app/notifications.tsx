@@ -4,9 +4,10 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, ConfirmModal } from '@/components/ui';
 import { useRouter } from 'expo-router';
+import { safeGoBack, resolveNotificationRoute } from '@/utils/navigation';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
-import { showThemedModal } from '@/store';
+import { useAuthStore, showThemedModal } from '@/store';
 
 const getNotificationStyles = (type: string) => {
   switch (type?.toLowerCase()) {
@@ -55,6 +56,7 @@ const formatRelativeTime = (dateString: string) => {
 export default function NotificationsScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const { user } = useAuthStore();
   const queryClient = useQueryClient();
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [isMarkAllModalVisible, setIsMarkAllModalVisible] = useState(false);
@@ -96,6 +98,7 @@ export default function NotificationsScreen() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['notificationsCount'] });
     },
   });
 
@@ -106,6 +109,7 @@ export default function NotificationsScreen() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['notificationsCount'] });
       showThemedModal({
         title: 'All Caught Up!',
         message: 'All notifications have been marked as read.',
@@ -123,6 +127,7 @@ export default function NotificationsScreen() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['notifications'] });
+      queryClient.invalidateQueries({ queryKey: ['notificationsCount'] });
     },
   });
 
@@ -154,7 +159,7 @@ export default function NotificationsScreen() {
     <SafeAreaView className="flex-1 bg-[#EEF3F9]">
       <View className="px-4 py-4 flex-row items-center justify-between bg-white border-b border-gray-100 shadow-sm z-10">
         <View className="flex-row items-center">
-          <TouchableOpacity onPress={() => router.back()} className="p-2 -ml-2 mr-2">
+          <TouchableOpacity onPress={() => safeGoBack('/')} className="p-2 -ml-2 mr-2">
             <Ionicons name="arrow-back" size={24} color="#0F2C59" />
           </TouchableOpacity>
           <Typography variant="h2" color="secondary" weight="bold">
@@ -227,6 +232,10 @@ export default function NotificationsScreen() {
                 onPress={() => {
                   if (!item.isRead) {
                     markAsReadMutation.mutate(item._id);
+                  }
+                  const target = resolveNotificationRoute(item.navigation, user?.role);
+                  if (target) {
+                    router.push(target as any);
                   }
                 }}
                 className={`bg-white rounded-2xl p-4 flex-row mb-4 shadow-sm border relative overflow-hidden ${!item.isRead ? 'border-primary/20 bg-white' : 'border-transparent'}`}
