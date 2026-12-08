@@ -392,23 +392,33 @@ export const resolveCoachName = (session: any): string => {
   if (!session) return 'Coach';
 
   const coachObj = 
+    (typeof session.currentCoach === 'object' && session.currentCoach !== null ? session.currentCoach : null) ||
     (typeof session.coach === 'object' && session.coach !== null ? session.coach : null) ||
     (typeof session.coachId === 'object' && session.coachId !== null ? session.coachId : null) ||
+    (typeof session.coachUser === 'object' && session.coachUser !== null ? session.coachUser : null) ||
+    (typeof session.coachProfile === 'object' && session.coachProfile !== null ? session.coachProfile : null) ||
     (typeof session.slot?.coach === 'object' && session.slot?.coach !== null ? session.slot.coach : null) ||
+    (typeof session.slot?.coachId === 'object' && session.slot?.coachId !== null ? session.slot.coachId : null) ||
     (typeof session.schedule?.coach === 'object' && session.schedule?.coach !== null ? session.schedule.coach : null);
 
   if (coachObj) {
-    const objName = coachObj.name || `${coachObj.firstName || ''} ${coachObj.lastName || ''}`.trim();
-    if (objName) return objName;
+    const nestedUser = typeof coachObj.userId === 'object' && coachObj.userId !== null ? coachObj.userId : null;
+    const objName =
+      coachObj.name ||
+      `${coachObj.firstName || ''} ${coachObj.lastName || ''}`.trim() ||
+      nestedUser?.name ||
+      `${nestedUser?.firstName || ''} ${nestedUser?.lastName || ''}`.trim();
+    if (objName && objName.toLowerCase() !== 'coach') return objName;
   }
 
   const directCandidates = [
+    session.currentCoachName,
     session.coachName,
     session.trainerName,
     session.instructorName,
     session.slot?.coachName,
     session.schedule?.coachName,
-    typeof session.coach === 'string' && session.coach.length < 30 ? session.coach : null
+    typeof session.coach === 'string' && !/^[a-f0-9]{24}$/i.test(session.coach) && session.coach.length < 40 ? session.coach : null
   ];
 
   for (const c of directCandidates) {

@@ -70,6 +70,7 @@ export default function IndividualTabLayout() {
       <Tabs.Screen 
         name="venues" 
         options={{ 
+          href: null,
           title: 'Venues',
           tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? 'location' : 'location-outline'} size={20} color={typeof color === 'string' ? color : undefined} />
         }} 

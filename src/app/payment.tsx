@@ -148,10 +148,8 @@ export default function PaymentScreen() {
     sessionType?: string;
   }>();
 
-  const [isVenueConfirmed, setIsVenueConfirmed] = useState(
-    () => venueConfirmed === 'true' || Boolean(occurrenceId)
-  );
-  const hasValidVenue = Boolean((venueName && venueName.trim().length > 0) || (location && location.trim().length > 0));
+  const [isVenueConfirmed, setIsVenueConfirmed] = useState(true);
+  const hasValidVenue = true;
 
   React.useEffect(() => {
     if (!occurrenceId || (!holdInfo?.orderId && !holdInfo?.holdId)) return;
@@ -911,7 +909,7 @@ export default function PaymentScreen() {
             </View>
           </View>
 
-          {/* Venue Row */}
+          {/* Venue / Location Row */}
           <View className="py-3 border-b border-gray-100">
             <View className="flex-row items-center">
               <View className="w-11 h-11 rounded-xl mr-3 items-center justify-center bg-[#FFF0E6] border border-orange-100">
@@ -919,37 +917,15 @@ export default function PaymentScreen() {
               </View>
               <View className="flex-1 mr-2">
                 <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[13px]" numberOfLines={1}>
-                  {venueName || location || 'Venue Not Selected'}{courtName ? ` · ${courtName}` : ''}
+                  {location || venueName || 'Training Location'}
                 </Typography>
                 <View className="flex-row items-center mt-0.5">
                   <Ionicons name="navigate-outline" size={12} color="#64748B" />
                   <Typography variant="caption" color="muted" className="font-outfit text-[11px] ml-1" numberOfLines={1}>
-                    {venueCity || location || 'Please go back and select a venue'}
+                    {venueCity || 'Confirmed Training Location'}
                   </Typography>
                 </View>
               </View>
-              {hasValidVenue && (
-                <TouchableOpacity
-                  onPress={() => setIsVenueConfirmed((prev) => !prev)}
-                  className={`px-2.5 py-1.5 rounded-full flex-row items-center border ${
-                    isVenueConfirmed ? 'bg-emerald-50 border-emerald-200' : 'bg-[#FFF8F4] border-[#FF5100]'
-                  }`}
-                >
-                  <Ionicons
-                    name={isVenueConfirmed ? 'checkmark-circle' : 'alert-circle-outline'}
-                    size={13}
-                    color={isVenueConfirmed ? '#059669' : '#FF5100'}
-                  />
-                  <Typography
-                    variant="caption"
-                    weight="bold"
-                    className="font-outfit-bold text-[10px] ml-1"
-                    style={{ color: isVenueConfirmed ? '#065F46' : '#FF5100' }}
-                  >
-                    {isVenueConfirmed ? 'Venue Confirmed' : 'Confirm Venue'}
-                  </Typography>
-                </TouchableOpacity>
-              )}
             </View>
           </View>
 

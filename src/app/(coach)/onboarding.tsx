@@ -169,6 +169,40 @@ export default function CoachOnboardingScreen() {
     }
   }, [baseLocationData]);
 
+  // Auto-detect live location as default Base Location when onboarding starts
+  useEffect(() => {
+    if (baseLat !== null && baseLng !== null) return;
+    let mounted = true;
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted' || !mounted) return;
+        const pos =
+          (await Location.getLastKnownPositionAsync().catch(() => null)) ||
+          (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }));
+        if (!mounted || !pos?.coords) return;
+        setBaseLat((prev) => (prev === null ? pos.coords.latitude : prev));
+        setBaseLng((prev) => (prev === null ? pos.coords.longitude : prev));
+        try {
+          const rev = await Location.reverseGeocodeAsync({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+          });
+          if (mounted && rev?.[0]) {
+            const area = (rev[0].district || rev[0].subregion || rev[0].name || '').trim();
+            const c = (rev[0].city || rev[0].region || '').trim();
+            const full = area && c && area.toLowerCase() !== c.toLowerCase() ? `${area}, ${c}` : (c || area);
+            if (full) {
+              setBaseAddress((prev) => prev || full);
+              setCity((prev) => prev || c || area);
+            }
+          }
+        } catch (_) {}
+      } catch (_) {}
+    })();
+    return () => { mounted = false; };
+  }, []);
+
   useEffect(() => {
     const statusObj = coachStatusData;
     if (statusObj) {

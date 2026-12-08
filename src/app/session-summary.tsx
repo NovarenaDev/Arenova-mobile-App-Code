@@ -542,7 +542,7 @@ export default function SessionSummaryScreen() {
               </View>
             )}
 
-            {!isCoach && !isCheckoutMode && parentAttendanceOtp ? (
+            {!isCoach && !isCheckoutMode && parentAttendanceOtp && !['completed', 'cancelled', 'refunded', 'no_show'].includes(String(existingBooking?.status || status || '').toLowerCase()) && !isSessionTimeOver(existingBooking || { date: resolvedDate, time: resolvedTime }) ? (
               <View className="bg-white rounded-2xl p-5 mb-4 shadow-sm border-l-4 border-[#FF5100]">
                 <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold mb-1">
                   Private Attendance OTP
@@ -564,14 +564,14 @@ export default function SessionSummaryScreen() {
                   <Typography variant="subtitle1" color="primary" weight="bold" className="font-outfit-bold">
                     {isCoach 
                       ? ((resolvedSport || 'SC').substring(0, 2).toUpperCase())
-                      : ((coachName || existingBooking?.coach?.name || 'Coach').substring(0, 2).toUpperCase())}
+                      : ((resolvedCoachName || 'Coach').substring(0, 2).toUpperCase())}
                   </Typography>
                 </View>
                 <View className="flex-1">
                   <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold">
                     {isCoach 
                       ? (resolvedSessionTitle || `${resolvedSport} Coaching`)
-                      : (coachName || existingBooking?.coach?.name || 'Coach')}
+                      : resolvedCoachName}
                   </Typography>
                   <Typography variant="body2" color="primary" weight="medium" className="mb-0.5 font-outfit-medium">
                     {isCoach ? resolvedSport : (resolvedSessionTitle || resolvedSport)}
@@ -1048,7 +1048,7 @@ export default function SessionSummaryScreen() {
                 time: resolvedTime,
                 price: resolvedPrice.toString(),
                 totalAmount: resolvedPrice.toString(),
-                coachName: coachName || 'Coach',
+                coachName: resolvedCoachName || 'Coach',
                 coachSport: resolvedSport
               }
             })}

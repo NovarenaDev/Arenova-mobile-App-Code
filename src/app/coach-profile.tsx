@@ -160,7 +160,7 @@ export default function PublicCoachProfileScreen() {
         return [];
       }
     },
-    enabled: !!coach,
+    enabled: false, // Venues temporarily on hold per client request
   });
 
   const venuesList: any[] = useMemo(() => {
@@ -268,22 +268,13 @@ export default function PublicCoachProfileScreen() {
   const ageGroups: string[] = Array.isArray(coach.ageGroups || prof.ageGroups) ? (coach.ageGroups || prof.ageGroups).filter(Boolean) : [];
   const languages: string[] = Array.isArray(coach.languages || prof.languages) ? (coach.languages || prof.languages).filter(Boolean) : [];
 
-  const navigateToSelectDate = (venueOverride?: any) => {
-    const v = venueOverride || selectedVenue;
-    const vId = v ? String(v._id || v.id || '') : '';
-    const vName = v ? (v.name || v.venueName || '') : '';
-    const vCity = v ? (v.city || v.address || '') : (city !== 'Location not specified' ? city : '');
+  const navigateToSelectDate = (_venueOverride?: any) => {
     router.push({
       pathname: '/select-date',
       params: {
         coachId: targetCoachId,
         sport: coachSport,
-        venueId: vId,
-        venueName: vName,
-        venueCity: vCity,
-        venueAddress: v?.address || vCity,
-        lat: coords ? String(coords.lat) : undefined,
-        lng: coords ? String(coords.lng) : undefined,
+        venueCity: city !== 'Location not specified' ? city : '',
       }
     });
   };
@@ -721,7 +712,7 @@ export default function PublicCoachProfileScreen() {
           )}
         </View>
 
-        {/* Coaching Venues Card */}
+        {/* Coaching Venues Card temporarily held per client request
         <View className="bg-white rounded-2xl p-4 mb-4 shadow-sm border border-gray-100">
           <View className="flex-row items-center justify-between mb-3">
             <View className="flex-row items-center">
@@ -795,6 +786,7 @@ export default function PublicCoachProfileScreen() {
             })
           )}
         </View>
+        */}
 
         {/* Availability Card */}
         <View className="bg-white rounded-2xl p-4 mb-4 shadow-sm border border-gray-100">

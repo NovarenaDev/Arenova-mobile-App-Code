@@ -1,4 +1,4 @@
-import React, { useRef, useEffect, useState } from 'react';
+import React, { useRef, useEffect, useState, useMemo } from 'react';
 import { View, ScrollView, TouchableOpacity, Modal, Image, Dimensions, Alert, ActivityIndicator } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
@@ -34,6 +34,7 @@ import {
   formatCommunityAttendanceError 
 } from '@/utils/communityHelpers';
 import * as Location from 'expo-location';
+import { extractBaseLocation } from '@/utils/baseLocationHelpers';
 
 export default function CoachDashboard() {
   const router = useRouter();
@@ -79,6 +80,59 @@ export default function CoachDashboard() {
 
   const locations = locationsResponse?.data || [];
   const activeLocation = locations.find((loc: any) => loc._id === selectedLocationId || loc.id === selectedLocationId) || locations[0];
+
+  const [liveLocationLabel, setLiveLocationLabel] = useState<string>('');
+
+  const { data: baseLocationData } = useQuery({
+    queryKey: ['coachBaseLocation'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v2/base');
+        return res.data?.data || res.data;
+      } catch {
+        return null;
+      }
+    },
+    enabled: !!user,
+  });
+
+  const baseLocationInfo = useMemo(() => {
+    if (!baseLocationData) return null;
+    return extractBaseLocation(baseLocationData, user?.location || '');
+  }, [baseLocationData, user?.location]);
+
+  useEffect(() => {
+    let mounted = true;
+    const applyCoords = async (latitude: number, longitude: number) => {
+      try {
+        const rev = await Location.reverseGeocodeAsync({ latitude, longitude });
+        if (mounted && rev?.[0]) {
+          const area = (rev[0].district || rev[0].subregion || '').trim();
+          const cityName = (rev[0].city || rev[0].region || '').trim();
+          const label =
+            area && cityName && area.toLowerCase() !== cityName.toLowerCase()
+              ? `${area}, ${cityName}`
+              : (cityName || area);
+          if (label) setLiveLocationLabel(label);
+        }
+      } catch (_) {}
+    };
+    (async () => {
+      try {
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status !== 'granted' || !mounted) return;
+        const lastKnown = await Location.getLastKnownPositionAsync().catch(() => null);
+        if (lastKnown?.coords) {
+          applyCoords(lastKnown.coords.latitude, lastKnown.coords.longitude);
+        }
+        const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+        if (mounted && pos?.coords) {
+          applyCoords(pos.coords.latitude, pos.coords.longitude);
+        }
+      } catch (_) {}
+    })();
+    return () => { mounted = false; };
+  }, []);
 
   const { data: notificationsResponse } = useQuery({
     queryKey: ['notificationsCount'],
@@ -597,8 +651,8 @@ export default function CoachDashboard() {
               activeOpacity={0.8}
             >
               <Ionicons name="location-sharp" size={14} color="#FF5100" />
-              <Typography variant="caption" color="secondary" weight="semibold" className="ml-1 mr-1 max-w-[140px] font-outfit-semibold text-[11px]" numberOfLines={1}>
-                {activeLocation ? activeLocation.name : "Select Location"}
+              <Typography variant="caption" color="secondary" weight="semibold" className="ml-1 mr-1 max-w-[160px] font-outfit-semibold text-[11px]" numberOfLines={1}>
+                {liveLocationLabel || baseLocationInfo?.displayName || (activeLocation ? activeLocation.name : 'Live Location')}
               </Typography>
               <Ionicons name="chevron-down" size={10} color="#0F2C59" />
             </TouchableOpacity>
@@ -773,11 +827,11 @@ export default function CoachDashboard() {
       </View>
 
       <ScrollView ref={scrollRef} showsVerticalScrollIndicator={false} scrollEventThrottle={16} decelerationRate="normal" className="flex-1 pt-2" contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 40, 60) }}>
-        {/* My Venues Section */}
+        {/* My Locations Section */}
         <View className="mb-6 mx-5">
           <View className="flex-row justify-between items-center mb-3">
             <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold text-[18px]">
-              My Venues
+              My Locations
             </Typography>
             <TouchableOpacity
               onPress={() => router.push('/locations')}
@@ -844,20 +898,20 @@ export default function CoachDashboard() {
                 </View>
               </View>
 
-              {/* Venue Info */}
+              {/* Location Info */}
               <View className="flex-1 mr-2">
                 <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold text-[15px]" numberOfLines={1}>
-                  {activeLocation ? activeLocation.name : 'Select Your Venue'}
+                  {baseLocationInfo?.displayName || (activeLocation ? activeLocation.name : (liveLocationLabel || 'Set Base Location'))}
                 </Typography>
                 <View className="flex-row items-center mt-0.5">
                   <Ionicons name="location-sharp" size={13} color="#FF5100" />
                   <Typography variant="caption" color="muted" className="font-outfit text-[12px] ml-1 flex-1" numberOfLines={1}>
-                    {activeLocation ? (activeLocation.city || activeLocation.address || 'Hyderabad') : 'Tap to set your coaching location'}
+                    {liveLocationLabel || baseLocationInfo?.displayName || (activeLocation ? (activeLocation.city || activeLocation.address) : 'Tap to set your coaching location')}
                   </Typography>
                 </View>
                 <View className="bg-[#0C874D] rounded-full px-3 py-1 self-start mt-2">
                   <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[10px]">
-                    {activeLocation ? 'Active Venue' : 'Set Active'}
+                    {baseLocationInfo?.displayName || activeLocation ? 'Active Location' : 'Set Active'}
                   </Typography>
                 </View>
               </View>
@@ -892,10 +946,10 @@ export default function CoachDashboard() {
               </View>
               <View className="flex-1">
                 <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px]">
-                  Add / Associate Venue
+                  Add / Manage Location
                 </Typography>
                 <Typography variant="caption" color="muted" className="font-outfit text-[11px] mt-0.5">
-                  Connect with another sports venue
+                  Set or update your coaching base location
                 </Typography>
               </View>
             </View>

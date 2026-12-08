@@ -129,9 +129,25 @@ export default function SelectDateScreen() {
     ? coach.sports
     : [coach?.sport || 'Sports'];
   const coachSport = selectedSport || sportsList[0];
-  const coachLocation = (typeof coach?.location === 'string'
-    ? coach.location
-    : coach?.location?.city || coach?.address?.city || coach?.city || '');
+  const coachLocation = (
+    (typeof coach?.location === 'string' && coach.location.trim()) ||
+    coach?.baseLocation?.address ||
+    coach?.baseLocation?.city ||
+    coach?.location?.address ||
+    coach?.location?.city ||
+    coach?.locations?.[0]?.address ||
+    coach?.locations?.[0]?.city ||
+    coach?.locations?.[0]?.name ||
+    coach?.address?.city ||
+    (typeof coach?.address === 'string' && coach.address.trim()) ||
+    coach?.city ||
+    coach?.profile?.location ||
+    coach?.profile?.city ||
+    paramVenueAddress ||
+    paramVenueCity ||
+    paramVenueName ||
+    ''
+  );
 
   const { data: realVenuesData = [] } = useQuery({
     queryKey: ['selectDateVenues', coachId, coachSport, coords?.lat, coords?.lng],
@@ -168,7 +184,7 @@ export default function SelectDateScreen() {
         return [];
       }
     },
-    enabled: !!coachSport,
+    enabled: false, // Venues temporarily on hold per client request
   });
 
   const availableVenues = useMemo(() => {
@@ -266,10 +282,11 @@ export default function SelectDateScreen() {
     queryKey: ['coachSlots', coachId, activeVenue?.id, selectedDate, coachSport, selectedPlayerId, coords?.lat, coords?.lng],
     queryFn: async () => {
       if (!coachId || !selectedDate) return null;
-      if (activeVenue?.id && coachSport) {
+      // Venues flow temporarily on hold per client request; use direct coach slots
+      if (false && activeVenue?.id && coachSport) {
         try {
           const v2Params: any = {
-            ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
+            ...(coords ? { lat: coords?.lat, lng: coords?.lng } : {}),
             sport: coachSport,
             date: selectedDate,
             coachId,
@@ -340,7 +357,7 @@ export default function SelectDateScreen() {
 
   let slots: Slot[] = Array.isArray(rawSlotsList) ? rawSlotsList : [];
 
-  if (!activeVenue?.id && slots.length === 0 && coach?.availability && Array.isArray(coach.availability)) {
+  if (slots.length === 0 && coach?.availability && Array.isArray(coach.availability)) {
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
     const [y, m, d] = selectedDate.split('-').map(Number);
     const dateObj = new Date(y, m - 1, d);
@@ -505,37 +522,13 @@ export default function SelectDateScreen() {
       Alert.alert('Select Time Slot', 'Please select an available time slot.');
       return;
     }
-    if (!activeVenue || !venueName) {
-      Alert.alert('Venue Required', 'Please select a venue for this coaching session.');
-      setVenueModalVisible(true);
-      return;
-    }
-
     const resolvedSport = resolveSessionSport(selectedSlot, coach) || coachSport;
     const finalTotal = displayFee;
     const timeFormatted = `${formatSlotTime(selectedSlot.startTime)} - ${formatSlotTime(selectedSlot.endTime)}`;
     const sessionTitle = resolveSessionTitle(selectedSlot, coach) || `${resolvedSport} Coaching`;
     const childIdsParam = selectedPlayers.filter(p => p.isChild).map(p => p.id).join(',');
     const studentNamesParam = selectedPlayers.map(p => p.name).join(', ') || user?.name || 'Player';
-    const fullLocation = resolvedVenueCity && resolvedVenueCity !== venueName ? `${venueName}, ${resolvedVenueCity}` : venueName;
-
-    const slotCourts: any[] = Array.isArray((selectedSlot as any).courts) ? (selectedSlot as any).courts : [];
-    const chosenCourt =
-      slotCourts.find((c: any) => String(c.courtId) === String(selectedCourtId)) ||
-      slotCourts.find((c: any) => c.bookable === true) ||
-      null;
-    if (slotCourts.length > 0 && (!chosenCourt || chosenCourt.bookable !== true)) {
-      Alert.alert('Select a Court', 'Please select an available court for this session.');
-      return;
-    }
-
-    const occId = chosenCourt?.occurrenceId || (selectedSlot as any).occurrenceId || '';
-    const courtIdVal = chosenCourt?.courtId ? String(chosenCourt.courtId) : ((selectedSlot as any).courtId || '');
-    const courtNameVal = chosenCourt?.courtName || (selectedSlot as any).courtName || '';
-    if (activeVenue?.id && (!occId || !courtIdVal)) {
-      Alert.alert('Select a Court', 'Please select an available court and time slot for this venue.');
-      return;
-    }
+    const fullLocation = coachLocation || resolvedVenueCity || venueName || 'Training Location';
     const participantIdVal = selectedPlayer?.id || user?.id || '';
 
     router.push({
@@ -543,13 +536,13 @@ export default function SelectDateScreen() {
       params: {
         coachId: coachId || '',
         slotId: selectedSlotId,
-        occurrenceId: occId,
-        courtId: courtIdVal,
-        courtName: courtNameVal,
+        occurrenceId: '',
+        courtId: '',
+        courtName: '',
         participantId: participantIdVal,
         lat: coords ? String(coords.lat) : '',
         lng: coords ? String(coords.lng) : '',
-        venueId: activeVenue.id || '',
+        venueId: '',
         venueConfirmed: 'true',
         childId: selectedPlayer?.isChild ? selectedPlayer.id : '',
         childIds: childIdsParam,
@@ -565,8 +558,8 @@ export default function SelectDateScreen() {
         coachSport: resolvedSport,
         sessionTitle,
         location: fullLocation,
-        venueName,
-        venueCity: resolvedVenueCity,
+        venueName: fullLocation,
+        venueCity: coachLocation || '',
         coachExperience: String(experience),
         coachRating: String(rating),
         coachReviews: String(reviews),
@@ -724,51 +717,53 @@ export default function SelectDateScreen() {
             </ScrollView>
           </View>
 
-          {/* 2. Choose Sport */}
-          <View className="bg-white rounded-2xl p-3.5 mb-3 shadow-sm border border-gray-100">
-            <View className="flex-row items-center mb-2.5">
-              <Ionicons name="tennisball-outline" size={17} color="#0F2C59" />
-              <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px] ml-1.5">
-                Choose Sport
-              </Typography>
-            </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-              <View className="flex-row gap-2.5">
-                {sportsList.map((sp) => {
-                  const isSel = coachSport === sp;
-                  return (
-                    <TouchableOpacity
-                      key={sp}
-                      onPress={() => setSelectedSport(sp)}
-                      activeOpacity={0.8}
-                      className={`flex-row items-center px-3.5 py-2 rounded-xl border ${
-                        isSel ? 'border-[#FF5100] bg-[#FFF8F4]' : 'border-gray-200 bg-white'
-                      }`}
-                    >
-                      <Ionicons name={getSportIcon(sp)} size={15} color={isSel ? '#FF5100' : '#0F2C59'} />
-                      <Typography
-                        variant="caption"
-                        weight="bold"
-                        className="font-outfit-bold text-[12px] mx-2"
-                        style={{ color: isSel ? '#FF5100' : '#0F2C59' }}
-                      >
-                        {sp}
-                      </Typography>
-                      <View
-                        className={`w-4 h-4 rounded-full items-center justify-center ${
-                          isSel ? 'bg-[#FF5100]' : 'border border-gray-300'
+          {/* 2. Choose Sport (only shown if sport was not already chosen from Sports / Coach Profile) */}
+          {!paramSport && sportsList.length > 1 && (
+            <View className="bg-white rounded-2xl p-3.5 mb-3 shadow-sm border border-gray-100">
+              <View className="flex-row items-center mb-2.5">
+                <Ionicons name="tennisball-outline" size={17} color="#0F2C59" />
+                <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px] ml-1.5">
+                  Choose Sport
+                </Typography>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                <View className="flex-row gap-2.5">
+                  {sportsList.map((sp) => {
+                    const isSel = coachSport === sp;
+                    return (
+                      <TouchableOpacity
+                        key={sp}
+                        onPress={() => setSelectedSport(sp)}
+                        activeOpacity={0.8}
+                        className={`flex-row items-center px-3.5 py-2 rounded-xl border ${
+                          isSel ? 'border-[#FF5100] bg-[#FFF8F4]' : 'border-gray-200 bg-white'
                         }`}
                       >
-                        {isSel && <Ionicons name="checkmark" size={10} color="#FFFFFF" />}
-                      </View>
-                    </TouchableOpacity>
-                  );
-                })}
-              </View>
-            </ScrollView>
-          </View>
+                        <Ionicons name={getSportIcon(sp)} size={15} color={isSel ? '#FF5100' : '#0F2C59'} />
+                        <Typography
+                          variant="caption"
+                          weight="bold"
+                          className="font-outfit-bold text-[12px] mx-2"
+                          style={{ color: isSel ? '#FF5100' : '#0F2C59' }}
+                        >
+                          {sp}
+                        </Typography>
+                        <View
+                          className={`w-4 h-4 rounded-full items-center justify-center ${
+                            isSel ? 'bg-[#FF5100]' : 'border border-gray-300'
+                          }`}
+                        >
+                          {isSel && <Ionicons name="checkmark" size={10} color="#FFFFFF" />}
+                        </View>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+            </View>
+          )}
 
-          {/* 3. Select & Confirm Venue (Mandatory) */}
+          {/* 3. Select & Confirm Venue temporarily held per client request
           <View className="bg-white rounded-2xl p-3.5 mb-3 shadow-sm border border-gray-100">
             <View className="flex-row items-center justify-between mb-2.5">
               <View className="flex-row items-center">
@@ -827,6 +822,7 @@ export default function SelectDateScreen() {
               </TouchableOpacity>
             )}
           </View>
+          */}
 
           {/* 4. Select Date */}
           <View className="bg-white rounded-2xl p-3.5 mb-3 shadow-sm border border-gray-100">
@@ -1028,10 +1024,10 @@ export default function SelectDateScreen() {
                 <Ionicons name="location" size={16} color="#FF5100" />
                 <View className="ml-2 flex-1">
                   <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[11px]" numberOfLines={1}>
-                    {venueName}
+                    {(selectedSlot as any)?.locationName || (selectedSlot as any)?.location || coachLocation || 'Training Location'}
                   </Typography>
                   <Typography variant="caption" color="muted" className="font-outfit text-[10px]" numberOfLines={1}>
-                    {coachLocation}
+                    {coachSport} Session
                   </Typography>
                 </View>
               </View>
