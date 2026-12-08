@@ -55,13 +55,18 @@ export default function PublicCoachProfileScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user } = useAuthStore();
-  const { id, coachId } = useLocalSearchParams<{ id?: string; coachId?: string }>();
+  const { id, coachId, sport: paramSport } = useLocalSearchParams<{ id?: string; coachId?: string; sport?: string }>();
   const targetCoachId = id || coachId;
 
   const [activeTab, setActiveTab] = useState<'about' | 'reviews' | 'pricing'>('about');
   const [isFavorite, setIsFavorite] = useState(false);
   const [selectedVenueId, setSelectedVenueId] = useState<string | null>(null);
+  const [selectedSport, setSelectedSport] = useState<string>(paramSport || '');
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+
+  useEffect(() => {
+    if (paramSport) setSelectedSport(paramSport);
+  }, [paramSport]);
 
   useEffect(() => {
     let mounted = true;
@@ -232,7 +237,9 @@ export default function PublicCoachProfileScreen() {
   const sportsList: string[] = Array.isArray(coach.sports) && coach.sports.length > 0
     ? coach.sports
     : (Array.isArray(prof.sports) && prof.sports.length > 0 ? prof.sports : [coach.sport || prof.sport || 'Sports']);
-  const coachSport = sportsList[0];
+  const coachSport = (selectedSport && sportsList.some(s => s.toLowerCase() === selectedSport.toLowerCase()))
+    ? (sportsList.find(s => s.toLowerCase() === selectedSport.toLowerCase()) || selectedSport)
+    : (selectedSport || sportsList[0]);
 
   const numericRating = Number(coach.rating ?? coach.averageRating ?? prof.rating ?? prof.averageRating ?? stats.rating ?? 0);
   const ratingDisplay = numericRating > 0 ? numericRating.toFixed(1) : 'New';
@@ -279,7 +286,11 @@ export default function PublicCoachProfileScreen() {
     });
   };
 
-  const availabilityList = Array.isArray(coach.availability || prof.availability) ? (coach.availability || prof.availability) : [];
+  const rawAvailabilityList = Array.isArray(coach.availability || prof.availability) ? (coach.availability || prof.availability) : [];
+  const availabilityList = rawAvailabilityList.filter((a: any) => {
+    if (!a?.sport) return true;
+    return String(a.sport).toLowerCase() === String(coachSport).toLowerCase();
+  });
   const individualPrice = Number(
     coach.individualPrice ?? coach.pricePerSession ?? coach.fee ?? coach.requestedIndividualPrice ??
     prof.individualPrice ?? prof.pricePerSession ?? prof.fee ?? prof.requestedIndividualPrice ?? 0
@@ -361,11 +372,11 @@ export default function PublicCoachProfileScreen() {
             <Ionicons name={getSportIcon(coachSport)} size={82} color="#FFFFFF" />
           </View>
 
-          <View className="w-[74px] h-[74px] rounded-2xl bg-white/15 border border-white/20 items-center justify-center mr-4 overflow-hidden">
+          <View className="w-24 h-24 rounded-3xl bg-white/15 border border-white/25 items-center justify-center mr-4 overflow-hidden">
             {coach.avatar ? (
               <Image source={{ uri: coach.avatar }} style={{ width: '100%', height: '100%' }} resizeMode="cover" />
             ) : (
-              <Typography variant="h1" color="white" weight="bold" className="font-outfit-bold text-[24px]">
+              <Typography variant="h1" color="white" weight="bold" className="font-outfit-bold text-[30px]">
                 {coachInitials}
               </Typography>
             )}
@@ -373,23 +384,23 @@ export default function PublicCoachProfileScreen() {
 
           <View className="flex-1">
             <View className="flex-row items-center">
-              <Typography variant="h2" color="white" weight="bold" className="font-outfit-bold text-[20px] mr-1.5" numberOfLines={1}>
+              <Typography variant="h2" color="white" weight="bold" className="font-outfit-bold text-[23px] mr-1.5" numberOfLines={1}>
                 {coachName}
               </Typography>
-              <Ionicons name="checkmark-circle" size={18} color="#FF6B00" />
+              <Ionicons name="checkmark-circle" size={20} color="#FF6B00" />
             </View>
-            <Typography variant="caption" color="white" className="font-outfit text-[13px] text-white/85 mb-1.5">
+            <Typography variant="body2" color="white" className="font-outfit text-[15px] text-white/90 mb-2">
               {coachSport} Coach
             </Typography>
-            <View className="flex-row items-center bg-white/15 self-start px-2.5 py-1 rounded-full mb-1.5">
-              <Ionicons name="star" size={12} color="#FACC15" />
-              <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[11px] ml-1">
+            <View className="flex-row items-center bg-white/15 self-start px-3 py-1.5 rounded-full mb-2">
+              <Ionicons name="star" size={14} color="#FACC15" />
+              <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[13px] ml-1.5">
                 {ratingDisplay} {reviewsCount > 0 ? `(${reviewsCount} Reviews)` : '• No reviews yet'}
               </Typography>
             </View>
             <View className="flex-row items-center">
-              <Ionicons name="location-outline" size={12} color="rgba(255,255,255,0.75)" />
-              <Typography variant="caption" color="white" className="font-outfit text-[11px] text-white/80 ml-1" numberOfLines={1}>
+              <Ionicons name="location-outline" size={14} color="rgba(255,255,255,0.85)" />
+              <Typography variant="caption" color="white" className="font-outfit text-[13px] text-white/90 ml-1.5" numberOfLines={1}>
                 {city}
               </Typography>
             </View>
@@ -448,15 +459,14 @@ export default function PublicCoachProfileScreen() {
               {sportsList.map((sp, i) => (
                 <View
                   key={i}
-                  className={`flex-row items-center px-3 py-1.5 rounded-full border ${i === 0 ? 'bg-[#FFF0E6] border-[#FF5100]/30' : 'bg-[#EEF3F9] border-gray-200'
-                    }`}
+                  className="flex-row items-center px-3 py-1.5 rounded-full border bg-[#EEF3F9] border-gray-200"
                 >
-                  <Ionicons name={getSportIcon(sp)} size={13} color={i === 0 ? '#FF5100' : '#0F2C59'} />
+                  <Ionicons name={getSportIcon(sp)} size={13} color="#0F2C59" />
                   <Typography
                     variant="caption"
                     weight="semibold"
                     className="font-outfit-semibold text-[11px] ml-1.5"
-                    style={{ color: i === 0 ? '#FF5100' : '#0F2C59' }}
+                    style={{ color: '#0F2C59' }}
                   >
                     {sp}
                   </Typography>
@@ -807,6 +817,34 @@ export default function PublicCoachProfileScreen() {
               <Ionicons name="chevron-forward" size={14} color="#FF5100" />
             </TouchableOpacity>
           </View>
+
+          {sportsList.length > 1 && (
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mb-3">
+              <View className="flex-row gap-2">
+                {sportsList.map((sp) => {
+                  const isSel = coachSport.toLowerCase() === sp.toLowerCase();
+                  return (
+                    <TouchableOpacity
+                      key={sp}
+                      onPress={() => setSelectedSport(sp)}
+                      className={`px-3 py-1.5 rounded-xl border ${
+                        isSel ? 'border-[#FF5100] bg-[#FFF8F4]' : 'border-gray-200 bg-white'
+                      }`}
+                    >
+                      <Typography
+                        variant="caption"
+                        weight="bold"
+                        className="font-outfit-bold text-[11px]"
+                        style={{ color: isSel ? '#FF5100' : '#0F2C59' }}
+                      >
+                        {sp}
+                      </Typography>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          )}
 
           {availabilityList.length === 0 ? (
             <TouchableOpacity

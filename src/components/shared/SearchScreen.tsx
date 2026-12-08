@@ -79,7 +79,30 @@ export default function FindCoachScreen() {
     }
   }, [sport]);
 
-  const filters = ['All', 'Badminton', 'Tennis', 'Football', 'Swimming', 'Yoga', 'Fitness'];
+  const { data: activeSportsApi = [] } = useQuery({
+    queryKey: ['searchActiveSports'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/sports');
+        const list = res.data?.data || res.data || [];
+        return Array.isArray(list) ? list.map((s: any) => (typeof s === 'string' ? s : s?.name)).filter(Boolean) : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 1000 * 60 * 10,
+  });
+
+  const filters = React.useMemo(() => {
+    const base = ['All', 'Badminton', 'Tennis', 'Football', 'Swimming', 'Yoga', 'Fitness'];
+    const merged = Array.isArray(activeSportsApi) && activeSportsApi.length > 0
+      ? ['All', ...activeSportsApi]
+      : base;
+    if (sport && !merged.some((f) => f.toLowerCase() === sport.toLowerCase())) {
+      merged.push(sport);
+    }
+    return merged;
+  }, [activeSportsApi, sport]);
 
   const { data: coachesResponse, isLoading, refetch, isRefetching } = useQuery({
     queryKey: ['coaches', activeFilter, searchQuery, coords?.lat, coords?.lng],
@@ -120,15 +143,33 @@ export default function FindCoachScreen() {
     : (Array.isArray(coachesResponse?.data?.coaches) ? coachesResponse.data.coaches : []);
 
   const filteredCoaches = coaches.filter(coach => {
+    const prof = (coach as any).profile || {};
     const coachName = coach.name || `${coach.firstName || ''} ${coach.lastName || ''}`.trim() || 'Coach';
-    const coachSport = coach.sport || coach.sports?.[0] || '';
+    const coachSportsArr: string[] = [
+      ...(Array.isArray(coach.sports) ? coach.sports : []),
+      ...(Array.isArray(prof.sports) ? prof.sports : []),
+      ...(coach.sport ? [coach.sport] : []),
+      ...(prof.sport ? [prof.sport] : []),
+    ].filter(Boolean);
+    const coachSport = coachSportsArr[0] || '';
     const specialtiesStr = coach.specialties ? coach.specialties.join(', ') : '';
     const skillsStr = coach.skills || specialtiesStr || 'Specialized Coaching';
 
+    const matchesSportFilter =
+      activeFilter === 'All' ||
+      coachSportsArr.some((s) => s.toLowerCase() === activeFilter.toLowerCase()) ||
+      (Array.isArray(coach.specialties) && coach.specialties.some((sp) => sp.toLowerCase().includes(activeFilter.toLowerCase())));
+
+    if (!matchesSportFilter) return false;
+
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+
     return (
-      coachName.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      coachSport.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      skillsStr.toLowerCase().includes(searchQuery.toLowerCase())
+      coachName.toLowerCase().includes(q) ||
+      coachSportsArr.some((s) => s.toLowerCase().includes(q)) ||
+      coachSport.toLowerCase().includes(q) ||
+      skillsStr.toLowerCase().includes(q)
     );
   });
 
@@ -201,7 +242,16 @@ export default function FindCoachScreen() {
             const coachId = coach._id || coach.id || '';
             const coachName = coach.name || `${coach.firstName || ''} ${coach.lastName || ''}`.trim() || 'Coach';
             const coachInitials = coachName.split(' ').map((n: string) => n[0]).join('').slice(0, 2).toUpperCase();
-            const coachSport = coach.sport || coach.sports?.[0] || prof.sport || prof.sports?.[0] || 'Sports';
+            const coachSportsAll: string[] = [
+              ...(Array.isArray(coach.sports) ? coach.sports : []),
+              ...(Array.isArray(prof.sports) ? prof.sports : []),
+              ...(coach.sport ? [coach.sport] : []),
+              ...(prof.sport ? [prof.sport] : []),
+            ].filter(Boolean);
+            const matchedFilterSport = activeFilter !== 'All'
+              ? coachSportsAll.find((s) => s.toLowerCase() === activeFilter.toLowerCase())
+              : null;
+            const coachSport = matchedFilterSport || coachSportsAll[0] || 'Sports';
             const specialtiesList = coach.specialties || prof.specialties;
             const specialtiesStr = Array.isArray(specialtiesList) ? specialtiesList.join(', ') : '';
             const skillsStr = coach.skills || prof.skills || specialtiesStr || '';

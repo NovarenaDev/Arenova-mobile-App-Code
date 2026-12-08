@@ -330,15 +330,15 @@ export default function SelectDateScreen() {
         return { data: [] };
       }
       try {
-        const res = await api.get(`/slots/coaches/${coachId}/slots`, { params: { date: selectedDate } });
+        const res = await api.get(`/slots/coaches/${coachId}/slots`, { params: { date: selectedDate, ...(coachSport ? { sport: coachSport } : {}) } });
         return res.data;
       } catch {
         try {
-          const res2 = await api.get(`/coaches/${coachId}/slots`, { params: { date: selectedDate } });
+          const res2 = await api.get(`/coaches/${coachId}/slots`, { params: { date: selectedDate, ...(coachSport ? { sport: coachSport } : {}) } });
           return res2.data;
         } catch {
           try {
-            const res3 = await api.get('/coach-app/slots', { params: { coachId, date: selectedDate } });
+            const res3 = await api.get('/coach-app/slots', { params: { coachId, date: selectedDate, ...(coachSport ? { sport: coachSport } : {}) } });
             return res3.data;
           } catch {
             return null;
@@ -364,7 +364,9 @@ export default function SelectDateScreen() {
     const dayName = dayNames[dateObj.getDay()];
 
     const matchingAvail = coach.availability.filter((a: any) =>
-      a.day && a.day.toLowerCase() === dayName.toLowerCase()
+      a.day &&
+      a.day.toLowerCase() === dayName.toLowerCase() &&
+      (!a.sport || !coachSport || String(a.sport).toLowerCase() === coachSport.toLowerCase())
     );
 
     const coachBasePrice = Number(
@@ -429,6 +431,10 @@ export default function SelectDateScreen() {
     if (isSlotPastOrLate(selectedDate, slot.startTime)) return false;
     const status = String(slot.status || '').toLowerCase();
     if (status === 'cancelled' || status === 'completed' || status === 'past') return false;
+    const slotSport = String((slot as any).sport || (slot as any).sportName || '').trim();
+    if (coachSport && slotSport && coachSport.toLowerCase() !== 'sports') {
+      if (slotSport.toLowerCase() !== coachSport.toLowerCase()) return false;
+    }
     return true;
   });
 
