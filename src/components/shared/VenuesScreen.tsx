@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { View, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Image, Modal } from 'react-native';
+import { View, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Image, Modal, Linking } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
@@ -34,48 +34,64 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
   const [showFilterModal, setShowFilterModal] = useState(false);
   const [favouriteIds, setFavouriteIds] = useState<Record<string, boolean>>({});
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [locationDenied, setLocationDenied] = useState(false);
   const [cityLabel, setCityLabel] = useState('Nearby Venues');
 
   const isCoach = user?.role === 'coach';
   const coachSport = (user?.sports && user.sports[0]) || 'Badminton';
   const firstName = (user?.name || 'Player').split(' ')[0];
 
+  const requestAndFetchLocation = async (openSettingsIfDenied = false) => {
+    try {
+      const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => true);
+      if (!servicesEnabled) {
+        setLocationDenied(true);
+        if (openSettingsIfDenied) {
+          Linking.openSettings().catch(() => {});
+        }
+        return;
+      }
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setLocationDenied(true);
+        if (openSettingsIfDenied) {
+          Linking.openSettings().catch(() => {});
+        }
+        return;
+      }
+      setLocationDenied(false);
+      const applyCoords = async (latitude: number, longitude: number) => {
+        setCoords({ lat: latitude, lng: longitude });
+        try {
+          const rev = await Location.reverseGeocodeAsync({ latitude, longitude });
+          if (rev?.[0]) {
+            const city = (rev[0].city || rev[0].region || '').trim();
+            const areaRaw = (rev[0].district || rev[0].subregion || '').trim();
+            const isSame = !areaRaw || !city || areaRaw.toLowerCase() === city.toLowerCase() || city.toLowerCase().includes(areaRaw.toLowerCase());
+            if (!isSame) {
+              setCityLabel(`${areaRaw}, ${city}`);
+            } else if (city || areaRaw) {
+              setCityLabel(city || areaRaw);
+            }
+          }
+        } catch (_) {}
+      };
+      const lastKnown = await Location.getLastKnownPositionAsync().catch(() => null);
+      if (lastKnown?.coords) {
+        applyCoords(lastKnown.coords.latitude, lastKnown.coords.longitude);
+      }
+      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+      if (pos?.coords) {
+        applyCoords(pos.coords.latitude, pos.coords.longitude);
+      }
+    } catch (_) {
+      setLocationDenied(true);
+    }
+  };
+
   useEffect(() => {
     if (isCoach) return;
-    let mounted = true;
-    const applyCoords = async (latitude: number, longitude: number) => {
-      if (!mounted) return;
-      setCoords({ lat: latitude, lng: longitude });
-      try {
-        const rev = await Location.reverseGeocodeAsync({ latitude, longitude });
-        if (mounted && rev?.[0]) {
-          const city = (rev[0].city || rev[0].region || '').trim();
-          const areaRaw = (rev[0].district || rev[0].subregion || '').trim();
-          const isSame = !areaRaw || !city || areaRaw.toLowerCase() === city.toLowerCase() || city.toLowerCase().includes(areaRaw.toLowerCase());
-          if (!isSame) {
-            setCityLabel(`${areaRaw}, ${city}`);
-          } else if (city || areaRaw) {
-            setCityLabel(city || areaRaw);
-          }
-        }
-      } catch (_) {}
-    };
-    (async () => {
-      try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status === 'granted') {
-          const lastKnown = await Location.getLastKnownPositionAsync().catch(() => null);
-          if (lastKnown?.coords) {
-            applyCoords(lastKnown.coords.latitude, lastKnown.coords.longitude);
-          }
-          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-          if (mounted && pos?.coords) {
-            applyCoords(pos.coords.latitude, pos.coords.longitude);
-          }
-        }
-      } catch (_) {}
-    })();
-    return () => { mounted = false; };
+    requestAndFetchLocation(false);
   }, [isCoach]);
 
   const { data: activeSportsApi = [] } = useQuery({
@@ -124,8 +140,16 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
             usp.append('limit', '20');
             const advRes = await api.get(`/v2/venues?${usp.toString()}`);
             const advList = advRes.data?.data?.venues || advRes.data?.data;
-            if (Array.isArray(advList)) {
+            if (Array.isArray(advList) && advList.length > 0) {
               return advList;
+            }
+            // Fallback to standard /v2/venues query if advanced mode returns empty
+            const stdRes = await api.get('/v2/venues', {
+              params: { type: coachingType, lat: coords.lat, lng: coords.lng },
+            });
+            const stdList = stdRes.data?.data?.venues || stdRes.data?.data || stdRes.data?.venues || stdRes.data;
+            if (Array.isArray(stdList) && stdList.length > 0) {
+              return stdList;
             }
           } else {
             const res = await api.get('/v2/venues', {
@@ -137,15 +161,20 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
               },
             });
             const list = res.data?.data?.venues || res.data?.data || res.data?.venues || res.data;
-            if (Array.isArray(list)) {
+            if (Array.isArray(list) && list.length > 0) {
               return list;
             }
           }
         } catch (_) {}
       }
 
-      const res = await api.get('/venues');
-      return res.data?.data || res.data;
+      try {
+        const res = await api.get('/venues');
+        const list = res.data?.data?.venues || res.data?.data || res.data;
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
     }
   });
 
@@ -426,18 +455,34 @@ export default function VenuesScreen({ isTab = false }: { isTab?: boolean }) {
                 <Ionicons name="location-outline" size={32} color="#FF5100" />
               </View>
               <Typography variant="h3" color="secondary" weight="bold" align="center" className="mb-1.5 font-outfit-bold">
-                No Venues Found
+                {!coords && !isCoach ? 'Turn On Location (GPS)' : 'No Venues Found'}
               </Typography>
               <Typography variant="body2" color="muted" align="center" className="mb-5 font-outfit leading-5 px-2">
                 {showFavouritesOnly
                   ? 'You have not saved any favourite venues yet.'
-                  : coords
-                    ? 'No verified coaching venues were found within 5 km for this sport and format.'
-                    : 'No active sports venues matched your search.'}
+                  : !coords && !isCoach
+                    ? 'Enable your device GPS so we can find coaching venues within 5 km of your live location.'
+                    : coords
+                      ? 'No verified coaching venues were found within 5 km for this sport and format.'
+                      : 'No active sports venues matched your search.'}
               </Typography>
               <Button
-                title={showFavouritesOnly ? 'Show All Venues' : 'Refresh Venues'}
-                onPress={() => (showFavouritesOnly ? setShowFavouritesOnly(false) : refetch())}
+                title={
+                  showFavouritesOnly
+                    ? 'Show All Venues'
+                    : !coords && !isCoach
+                      ? (locationDenied ? 'Enable Location in Settings' : 'Enable Live Location')
+                      : 'Refresh Venues'
+                }
+                onPress={() => {
+                  if (showFavouritesOnly) {
+                    setShowFavouritesOnly(false);
+                  } else if (!coords && !isCoach) {
+                    requestAndFetchLocation(true);
+                  } else {
+                    refetch();
+                  }
+                }}
                 fullWidth={false}
                 className="px-6"
               />

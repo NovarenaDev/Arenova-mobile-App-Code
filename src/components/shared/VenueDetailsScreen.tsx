@@ -45,6 +45,7 @@ export default function VenueDetailsScreen() {
   const [selectedOccurrenceId, setSelectedOccurrenceId] = useState<string | null>(null);
   const [selectedCourtId, setSelectedCourtId] = useState<string | null>(null);
   const [selectedCoachId, setSelectedCoachId] = useState<string | null>(null);
+  const [selectedVenueCoachId, setSelectedVenueCoachId] = useState<string | null>(null);
   const [selectedParticipantId, setSelectedParticipantId] = useState<string | null>(null);
   const [isFavourite, setIsFavourite] = useState(false);
   const [step, setStep] = useState<'overview' | 'slots'>('overview');
@@ -249,6 +250,45 @@ export default function VenueDetailsScreen() {
 
   const nearbyOpenVenues: any[] = Array.isArray(nearbyVenuesResponse) ? nearbyVenuesResponse : [];
 
+  const { data: venueCoachesResponse = [] } = useQuery({
+    queryKey: ['venueEligibleCoaches', id, activeSport, selectedDate, effectiveCoords?.lat, effectiveCoords?.lng],
+    queryFn: async () => {
+      try {
+        if (effectiveCoords) {
+          const res = await api.get('/v2/coaches', {
+            params: {
+              lat: effectiveCoords.lat,
+              lng: effectiveCoords.lng,
+              venueId: id,
+              sport: activeSport,
+              date: selectedDate,
+              offset: 0,
+              limit: 20,
+            },
+          });
+          const list = res.data?.data?.coaches || res.data?.data || [];
+          if (Array.isArray(list) && list.length > 0) return list;
+        }
+      } catch (_) {}
+      try {
+        const res = await api.get('/coaches', { params: { sport: activeSport } });
+        const list = res.data?.data?.coaches || res.data?.data || res.data || [];
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
+    },
+    enabled: step === 'slots' && !!id && !!activeSport,
+  });
+
+  const venueCoachesList: any[] = Array.isArray(venueCoachesResponse) ? venueCoachesResponse : [];
+
+  useEffect(() => {
+    if (!selectedVenueCoachId && venueCoachesList.length > 0) {
+      setSelectedVenueCoachId(String(venueCoachesList[0]._id || venueCoachesList[0].id || ''));
+    }
+  }, [venueCoachesList, selectedVenueCoachId]);
+
   const slotsList: any[] = useMemo(() => {
     const raw: any[] = Array.isArray(slotsData?.slots)
       ? slotsData.slots
@@ -302,9 +342,9 @@ export default function VenueDetailsScreen() {
     }
     const courts = Array.isArray(selectedSlot.courts) ? selectedSlot.courts : [];
     const bookableCourts = courts.filter((c: any) => c.bookable === true);
-    if (bookableCourts.length === 1) {
+    if (bookableCourts.length >= 1 && !bookableCourts.some((c: any) => String(c.courtId) === String(selectedCourtId))) {
       setSelectedCourtId(String(bookableCourts[0].courtId));
-    } else if (!bookableCourts.some((c: any) => String(c.courtId) === String(selectedCourtId))) {
+    } else if (bookableCourts.length === 0) {
       setSelectedCourtId(null);
     }
   }, [selectedOccurrenceId, selectedSlot]);
@@ -352,10 +392,6 @@ export default function VenueDetailsScreen() {
     const occId = selectedCourt?.occurrenceId || selectedSlot.occurrenceId || selectedSlot._id || selectedSlot.id;
     const courtIdVal = selectedCourt?.courtId ? String(selectedCourt.courtId) : (selectedSlot.courtId ? String(selectedSlot.courtId) : '');
     const courtNameVal = selectedCourt?.courtName || selectedSlot.courtName || '';
-    if (slotCourts.length > 0 && (!selectedCourt || selectedCourt.bookable !== true)) {
-      Alert.alert('Select a Court', 'Please select an available court for this session.');
-      return;
-    }
     const cId =
       selectedCoachId ||
       selectedCourt?.assignedCoach?.id ||
@@ -502,7 +538,7 @@ export default function VenueDetailsScreen() {
           <View className="px-4 pt-4">
             <View className="flex-row items-center justify-between mb-3">
               <Typography variant="h2" color="secondary" weight="bold" className="font-outfit-bold text-[22px]">
-                Book Court & Coach
+                Select Slot & Coach
               </Typography>
               <View className="px-3 py-1.5 rounded-xl border border-gray-200 bg-white">
                 <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[11px]">
@@ -611,10 +647,43 @@ export default function VenueDetailsScreen() {
               {isLoadingSlots ? (
                 <ActivityIndicator color="#FF5100" className="my-5" />
               ) : slotsList.length === 0 ? (
-                <View className="bg-[#F8FAFC] rounded-xl p-4 items-center border border-gray-100">
-                  <Typography variant="caption" color="muted" align="center" className="font-outfit">
-                    No court or time slots available for {activeSport} on this date. Try another date or coaching format above.
+                <View className="bg-[#F8FAFC] rounded-xl p-4 border border-gray-100">
+                  <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold mb-2">
+                    Choose Coach for {activeSport}
                   </Typography>
+                  {venueCoachesList.length === 0 ? (
+                    <Typography variant="caption" color="muted" className="font-outfit">
+                      Tap "Select Coach Availability" below to browse available coaches and book a time slot.
+                    </Typography>
+                  ) : (
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                      <View className="flex-row gap-2">
+                        {venueCoachesList.map((vc: any) => {
+                          const vcId = String(vc._id || vc.id || '');
+                          const isSel = selectedVenueCoachId === vcId;
+                          return (
+                            <TouchableOpacity
+                              key={vcId}
+                              onPress={() => setSelectedVenueCoachId(vcId)}
+                              className={`px-3.5 py-2.5 rounded-xl border flex-row items-center ${
+                                isSel ? 'border-[#FF5100] bg-[#FFF8F4]' : 'border-gray-200 bg-white'
+                              }`}
+                            >
+                              <View className="mr-2">
+                                <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[12px]">
+                                  {vc.name || `${vc.firstName || ''} ${vc.lastName || ''}`.trim() || 'Coach'}
+                                </Typography>
+                                <Typography variant="caption" color="muted" className="font-outfit text-[10px]">
+                                  {vc.experience ? `${vc.experience} Yrs` : activeSport}
+                                </Typography>
+                              </View>
+                              <Ionicons name={isSel ? 'checkmark-circle' : 'ellipse-outline'} size={16} color={isSel ? '#FF5100' : '#9CA3AF'} />
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </ScrollView>
+                  )}
                 </View>
               ) : (
                 <View className="gap-2.5">
@@ -685,76 +754,7 @@ export default function VenueDetailsScreen() {
                 </View>
               )}
 
-              {/* Mandatory Court Selection (when slot returns courts[]) */}
-              {selectedSlot && slotCourts.length > 0 && (
-                <View className="mt-4 pt-3 border-t border-gray-100">
-                  <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold mb-2">
-                    Choose Court (Required)
-                  </Typography>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                    <View className="flex-row gap-2">
-                      {slotCourts.map((court: any) => {
-                        const cIdStr = String(court.courtId);
-                        const cAvail = String(court.availability || 'AVAILABLE').toUpperCase();
-                        const canBook = court.bookable === true;
-                        const isSel = String(selectedCourtId) === cIdStr;
-                        const badgeText =
-                          cAvail === 'AVAILABLE'
-                            ? 'Available'
-                            : cAvail === 'JOINABLE'
-                              ? 'Join Group'
-                              : cAvail === 'TEMPORARILY_HELD'
-                                ? 'Held'
-                                : cAvail === 'BOOKED'
-                                  ? 'Booked'
-                                  : cAvail === 'BOOKING_CLOSED'
-                                    ? 'Closed'
-                                    : 'Unavailable';
-
-                        return (
-                          <TouchableOpacity
-                            key={cIdStr}
-                            disabled={!canBook}
-                            onPress={() => setSelectedCourtId(cIdStr)}
-                            className={`px-3.5 py-2.5 rounded-xl border min-w-[118px] ${
-                              !canBook
-                                ? 'border-gray-200 bg-gray-100 opacity-65'
-                                : isSel
-                                  ? 'border-[#FF5100] bg-[#FFF8F4]'
-                                  : 'border-gray-200 bg-white'
-                            }`}
-                          >
-                            <View className="flex-row items-center justify-between mb-1">
-                              <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold text-[12px]">
-                                {court.courtName || 'Court'}
-                              </Typography>
-                              {canBook && (
-                                <Ionicons name={isSel ? 'checkmark-circle' : 'ellipse-outline'} size={14} color={isSel ? '#FF5100' : '#9CA3AF'} />
-                              )}
-                            </View>
-                            <Typography
-                              variant="caption"
-                              weight="semibold"
-                              className="font-outfit-semibold text-[10px]"
-                              style={{
-                                color: cAvail === 'AVAILABLE'
-                                  ? '#059669'
-                                  : cAvail === 'JOINABLE'
-                                    ? '#D97706'
-                                    : cAvail === 'TEMPORARILY_HELD'
-                                      ? '#EA580C'
-                                      : '#DC2626',
-                              }}
-                            >
-                              {badgeText}
-                            </Typography>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </ScrollView>
-                </View>
-              )}
+              {/* Court selection passed through automatically from slot when available */}
 
               {selectedSlot && slotCoaches.length > 0 && String(selectedCourt?.availability || selectedSlot.availability || '').toUpperCase() !== 'JOINABLE' && (
                 <View className="mt-4 pt-3 border-t border-gray-100">
@@ -886,9 +886,32 @@ export default function VenueDetailsScreen() {
           </View>
 
           <Button
-            title="Continue to Payment"
-            onPress={handleBookOccurrence}
-            disabled={!selectedSlot}
+            title={selectedSlot ? 'Continue to Payment' : 'Select Coach Availability'}
+            onPress={() => {
+              if (selectedSlot) {
+                handleBookOccurrence();
+                return;
+              }
+              const targetCoach = selectedVenueCoachId || (venueCoachesList[0] ? String(venueCoachesList[0]._id || venueCoachesList[0].id || '') : '');
+              if (targetCoach) {
+                router.push({
+                  pathname: '/select-date',
+                  params: {
+                    coachId: targetCoach,
+                    sport: activeSport,
+                    venueId: id,
+                    venueName: venue?.name || '',
+                    venueCity: venue?.city || '',
+                    venueAddress: venue?.address || venue?.city || '',
+                    date: selectedDate,
+                    lat: effectiveCoords ? String(effectiveCoords.lat) : undefined,
+                    lng: effectiveCoords ? String(effectiveCoords.lng) : undefined,
+                  },
+                });
+              } else {
+                router.push({ pathname: '/search', params: { sport: activeSport } });
+              }
+            }}
             fullWidth={false}
             className="px-6"
           />
@@ -1080,7 +1103,7 @@ export default function VenueDetailsScreen() {
         </View>
 
         <Button
-          title="Select Court & Time"
+          title="Select Time & Coach"
           onPress={() => setStep('slots')}
           fullWidth={false}
           className="px-6"

@@ -6,6 +6,7 @@ import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import * as Location from 'expo-location';
+import { getVenuePrimaryImage } from '@/utils/venueImages';
 
 const FALLBACK_IMAGES = [
   'https://images.unsplash.com/photo-1517649763962-0c623266010b?w=600&auto=format&fit=crop&q=80',
@@ -76,7 +77,7 @@ export function GoToVenuesCard({ onSeeAllPress }: { onSeeAllPress: () => void })
         <View className="flex-row gap-3">
           {venuesList.slice(0, 6).map((venue: any, idx: number) => {
             const vId = String(venue._id || venue.id || venue.venueId || idx);
-            const image = venue.imageUrl || venue.image || FALLBACK_IMAGES[idx % FALLBACK_IMAGES.length];
+            const image = getVenuePrimaryImage(venue, idx);
             const sport = Array.isArray(venue.sports) && venue.sports[0] ? venue.sports[0] : (venue.sport || 'Badminton');
             const distLabel = typeof venue.distanceKm === 'number' ? `${venue.distanceKm.toFixed(1)} km` : null;
 

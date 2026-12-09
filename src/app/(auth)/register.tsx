@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, ScrollView, TouchableOpacity, KeyboardAvoidingView, Platform, Alert, Modal } from 'react-native';
+import { View, ScrollView, TouchableOpacity, KeyboardAvoidingView, Platform, Alert, Modal, Linking } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams } from 'expo-router';
 import { safeGoBack } from '@/utils/navigation';
@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '@/store';
 import { api } from '@/services/api';
 import { parseAuthError, getFriendlyAuthErrorMessage } from '@/utils/authErrors';
+import * as Location from 'expo-location';
 
 const coachBenefits = [
   { title: 'Earn Money Coaching', desc: 'Get High-Quality Leads & Clients' },
@@ -71,6 +72,50 @@ export default function RegisterScreen() {
 
   const [phoneOtp, setPhoneOtp] = useState('');
   const [isSendingOtp, setIsSendingOtp] = useState(false);
+
+  // Request live GPS location during Player/Parent/Coach registration so Nearby Venues works immediately
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const servicesEnabled = await Location.hasServicesEnabledAsync().catch(() => true);
+        if (!servicesEnabled && mounted) {
+          Alert.alert(
+            'Turn On GPS',
+            'Please turn on your device GPS / Location Services so we can find coaching venues and coaches near you.',
+            [
+              { text: 'Not Now', style: 'cancel' },
+              { text: 'Open Settings', onPress: () => Linking.openSettings().catch(() => {}) },
+            ]
+          );
+          return;
+        }
+        const { status } = await Location.requestForegroundPermissionsAsync();
+        if (status === 'granted' && mounted) {
+          const pos =
+            (await Location.getLastKnownPositionAsync().catch(() => null)) ||
+            (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null));
+          if (mounted && pos?.coords) {
+            try {
+              const rev = await Location.reverseGeocodeAsync({
+                latitude: pos.coords.latitude,
+                longitude: pos.coords.longitude,
+              });
+              if (mounted && rev?.[0]) {
+                const area = (rev[0].district || rev[0].subregion || '').trim();
+                const cityVal = (rev[0].city || rev[0].region || '').trim();
+                const label = area && cityVal && area.toLowerCase() !== cityVal.toLowerCase() ? `${area}, ${cityVal}` : (cityVal || area);
+                if (label) {
+                  setLocation((prev) => prev || label);
+                }
+              }
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    })();
+    return () => { mounted = false; };
+  }, []);
   const [isVerifyingOtp, setIsVerifyingOtp] = useState(false);
   const [isResendingOtp, setIsResendingOtp] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);

@@ -30,9 +30,10 @@ export default function SelectDateScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, children: storeChildren } = useAuthStore();
-  const { coachId, sport: paramSport, lat: paramLat, lng: paramLng, venueId: paramVenueId, venueName: paramVenueName, venueCity: paramVenueCity, venueAddress: paramVenueAddress } = useLocalSearchParams<{
+  const { coachId, sport: paramSport, date: paramDate, lat: paramLat, lng: paramLng, venueId: paramVenueId, venueName: paramVenueName, venueCity: paramVenueCity, venueAddress: paramVenueAddress } = useLocalSearchParams<{
     coachId?: string;
     sport?: string;
+    date?: string;
     lat?: string;
     lng?: string;
     venueId?: string;
@@ -55,7 +56,7 @@ export default function SelectDateScreen() {
   }, [user, router]);
 
   const today = new Date().toISOString().split('T')[0];
-  const [selectedDate, setSelectedDate] = useState(today);
+  const [selectedDate, setSelectedDate] = useState(paramDate || today);
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [selectedCourtId, setSelectedCourtId] = useState<string | null>(null);
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
@@ -541,10 +542,6 @@ export default function SelectDateScreen() {
       slotCourts.find((c: any) => String(c.courtId) === String(selectedCourtId)) ||
       slotCourts.find((c: any) => c.bookable === true) ||
       null;
-    if (slotCourts.length > 0 && (!chosenCourt || chosenCourt.bookable !== true)) {
-      Alert.alert('Select a Court', 'Please select an available court for this session.');
-      return;
-    }
 
     const occId = chosenCourt?.occurrenceId || (selectedSlot as any).occurrenceId || '';
     const courtIdVal = chosenCourt?.courtId ? String(chosenCourt.courtId) : ((selectedSlot as any).courtId || '');
@@ -963,57 +960,6 @@ export default function SelectDateScreen() {
                     </TouchableOpacity>
                   );
                 })}
-              </View>
-            )}
-
-            {selectedSlot && Array.isArray((selectedSlot as any).courts) && (selectedSlot as any).courts.length > 0 && (
-              <View className="mt-4 pt-3 border-t border-slate-100">
-                <Typography variant="caption" weight="semibold" className="text-slate-700 font-outfit-semibold mb-2">
-                  Choose Court
-                </Typography>
-                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-                  {(selectedSlot as any).courts.map((c: any) => {
-                    const cId = String(c.courtId || '');
-                    const isCourtBookable = c.bookable === true;
-                    const activeCourtId =
-                      selectedCourtId ||
-                      ((selectedSlot as any).courts.find((x: any) => x.bookable === true)?.courtId
-                        ? String((selectedSlot as any).courts.find((x: any) => x.bookable === true).courtId)
-                        : '');
-                    const isCourtSelected = activeCourtId === cId && isCourtBookable;
-                    return (
-                      <TouchableOpacity
-                        key={cId}
-                        disabled={!isCourtBookable}
-                        onPress={() => setSelectedCourtId(cId)}
-                        activeOpacity={0.8}
-                        className={`px-3.5 py-2.5 rounded-xl border ${
-                          !isCourtBookable
-                            ? 'bg-slate-50 border-slate-200 opacity-55'
-                            : isCourtSelected
-                              ? 'bg-[#FFF4ED] border-[#FF5100]'
-                              : 'bg-white border-slate-200'
-                        }`}
-                      >
-                        <Typography
-                          variant="caption"
-                          weight="bold"
-                          className={`font-outfit-bold text-[12px] ${
-                            !isCourtBookable ? 'text-slate-400' : isCourtSelected ? 'text-[#FF5100]' : 'text-[#0F2C59]'
-                          }`}
-                        >
-                          {c.courtName || 'Court'}
-                        </Typography>
-                        <Typography
-                          variant="caption"
-                          className="text-[10px] font-outfit text-slate-500 mt-0.5"
-                        >
-                          {isCourtBookable ? 'Available' : (c.reason || 'Unavailable')}
-                        </Typography>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </ScrollView>
               </View>
             )}
           </View>
