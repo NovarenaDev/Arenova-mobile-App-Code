@@ -280,54 +280,9 @@ export default function SelectDateScreen() {
   }, []);
 
   const { data: slotsResponse, isLoading: isLoadingSlots } = useQuery({
-    queryKey: ['coachSlots', coachId, activeVenue?.id, selectedDate, coachSport, selectedPlayerId, coords?.lat, coords?.lng],
+    queryKey: ['coachSlots', coachId, selectedDate, coachSport],
     queryFn: async () => {
       if (!coachId || !selectedDate) return null;
-      if (activeVenue?.id && coachSport) {
-        try {
-          const v2Params: any = {
-            ...(coords ? { lat: coords?.lat, lng: coords?.lng } : {}),
-            sport: coachSport,
-            date: selectedDate,
-            coachId,
-            includeUnavailable: true,
-          };
-          if (selectedPlayerId && selectedPlayerId !== 'self') {
-            v2Params.participantId = selectedPlayerId;
-          }
-          const v2Res = await api.get(`/v2/venues/${activeVenue.id}/slots`, { params: v2Params });
-          const v2Slots = v2Res.data?.data?.slots;
-          if (Array.isArray(v2Slots) && v2Slots.length > 0) {
-            const seen = new Set<string>();
-            const deduped = v2Slots.filter((s: any, idx: number) => {
-              const key = `${s.occurrenceId || s._id || s.id || idx}_${s.startAt || s.startTime || ''}_${s.endAt || s.endTime || ''}`;
-              if (seen.has(key)) return false;
-              seen.add(key);
-              return true;
-            });
-            return {
-              data: deduped.map((s: any) => {
-                const courtsArr = Array.isArray(s.courts) ? s.courts : [];
-                const bookableCourt = courtsArr.find((c: any) => c.bookable === true) || null;
-                const isAvail = courtsArr.length > 0 ? Boolean(bookableCourt) : (s.bookable !== false);
-                return {
-                  ...s,
-                  _id: bookableCourt?.occurrenceId || s.occurrenceId || s._id || s.id,
-                  id: bookableCourt?.occurrenceId || s.occurrenceId || s.id || s._id,
-                  occurrenceId: bookableCourt?.occurrenceId || s.occurrenceId,
-                  courtId: bookableCourt?.courtId || '',
-                  courtName: bookableCourt?.courtName || '',
-                  startTime: s.startAt || s.startTime,
-                  endTime: s.endAt || s.endTime,
-                  price: typeof s.pricePaise === 'number' ? Math.round(s.pricePaise / 100) : s.price,
-                  capacity: s.sessionType === 'GROUP' ? 10 : 1,
-                  status: isAvail ? 'available' : 'unavailable',
-                };
-              }),
-            };
-          }
-        } catch (_) {}
-      }
       try {
         const res = await api.get(`/slots/coaches/${coachId}/slots`, { params: { date: selectedDate, ...(coachSport ? { sport: coachSport } : {}) } });
         return res.data;
@@ -537,15 +492,6 @@ export default function SelectDateScreen() {
       ? (resolvedVenueCity && resolvedVenueCity !== venueName ? `${venueName}, ${resolvedVenueCity}` : venueName)
       : (coachLocation || resolvedVenueCity || 'Training Location');
 
-    const slotCourts: any[] = Array.isArray((selectedSlot as any).courts) ? (selectedSlot as any).courts : [];
-    const chosenCourt =
-      slotCourts.find((c: any) => String(c.courtId) === String(selectedCourtId)) ||
-      slotCourts.find((c: any) => c.bookable === true) ||
-      null;
-
-    const occId = chosenCourt?.occurrenceId || (selectedSlot as any).occurrenceId || '';
-    const courtIdVal = chosenCourt?.courtId ? String(chosenCourt.courtId) : ((selectedSlot as any).courtId || '');
-    const courtNameVal = chosenCourt?.courtName || (selectedSlot as any).courtName || '';
     const participantIdVal = selectedPlayer?.id || user?.id || '';
 
     router.push({
@@ -553,13 +499,13 @@ export default function SelectDateScreen() {
       params: {
         coachId: coachId || '',
         slotId: selectedSlotId,
-        occurrenceId: occId,
-        courtId: courtIdVal,
-        courtName: courtNameVal,
+        occurrenceId: '',
+        courtId: '',
+        courtName: '',
         participantId: participantIdVal,
         lat: coords ? String(coords.lat) : '',
         lng: coords ? String(coords.lng) : '',
-        venueId: activeVenue?.id || '',
+        venueId: '',
         venueConfirmed: 'true',
         childId: selectedPlayer?.isChild ? selectedPlayer.id : '',
         childIds: childIdsParam,

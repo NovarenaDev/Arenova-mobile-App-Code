@@ -454,6 +454,8 @@ export default function PaymentScreen() {
           }
         });
       } else if (data.status === 'cancelled') {
+        payInFlightRef.current = false;
+        setIsProcessing(false);
         setIsRazorpayModalVisible(false);
         showThemedModal({
           title: 'Payment Cancelled',
@@ -463,6 +465,8 @@ export default function PaymentScreen() {
           confirmText: 'Understood'
         });
       } else if (data.status === 'failed') {
+        payInFlightRef.current = false;
+        setIsProcessing(false);
         setIsRazorpayModalVisible(false);
         const errorDesc = data.error?.description || 'Transaction failed. Please try a different payment method.';
         showThemedModal({
@@ -474,6 +478,7 @@ export default function PaymentScreen() {
         });
       }
     } catch (err: any) {
+      payInFlightRef.current = false;
       setIsRazorpayModalVisible(false);
       setIsProcessing(false);
       const errorMsg = getFriendlyApiErrorMessage(err, 'An error occurred during payment processing.');

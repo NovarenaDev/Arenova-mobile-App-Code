@@ -70,22 +70,34 @@ export default function BookingConfirmedScreen() {
   const handleDownloadInvoice = async () => {
     setIsDownloadingInvoice(true);
     try {
-      const [v4InvRes, legacyInvRes] = await Promise.all([
-        api.get('/invoices/my', { params: { type: 'v4_coaching_booking', limit: 20 } }).catch(() => null),
-        api.get('/invoices/my', { params: { type: 'session_booking', limit: 20 } }).catch(() => null),
+      const extractInvList = (res: any): any[] => {
+        const d = res?.data;
+        if (!d) return [];
+        if (Array.isArray(d)) return d;
+        if (Array.isArray(d.data)) return d.data;
+        if (Array.isArray(d.invoices)) return d.invoices;
+        if (Array.isArray(d.data?.invoices)) return d.data.invoices;
+        return [];
+      };
+
+      const [v4InvRes, legacyInvRes, allInvRes] = await Promise.all([
+        api.get('/invoices/my', { params: { type: 'v4_coaching_booking', limit: 50 } }).catch(() => null),
+        api.get('/invoices/my', { params: { type: 'session_booking', limit: 50 } }).catch(() => null),
+        api.get('/invoices/my', { params: { limit: 50 } }).catch(() => null),
       ]);
-      const v4List = v4InvRes?.data?.data || v4InvRes?.data || [];
-      const legacyList = legacyInvRes?.data?.data || legacyInvRes?.data || [];
       const combined = [
-        ...(Array.isArray(v4List) ? v4List : []),
-        ...(Array.isArray(legacyList) ? legacyList : []),
+        ...extractInvList(v4InvRes),
+        ...extractInvList(legacyInvRes),
+        ...extractInvList(allInvRes),
       ];
       const matched = combined.find((inv: any) =>
         (bookingId && (
-          String(inv.v4BookingId || '') === String(bookingId) ||
-          String(inv.bookingId || '') === String(bookingId) ||
-          String(inv.booking?._id || '') === String(bookingId)
-        ))
+          String(inv.v4BookingId?._id || inv.v4BookingId || '') === String(bookingId) ||
+          String(inv.bookingId?._id || inv.bookingId || '') === String(bookingId) ||
+          String(inv.booking?._id || inv.booking || '') === String(bookingId) ||
+          String(inv.relatedId || '') === String(bookingId)
+        )) ||
+        (txnId && String(inv.paymentTransactionId || '') === String(txnId))
       ) || combined[0];
 
       const invoiceId = matched?._id || matched?.id;
@@ -101,7 +113,8 @@ export default function BookingConfirmedScreen() {
       }
 
       const downloadRes = await api.get(`/invoices/${invoiceId}/download`);
-      const pdfUrl = downloadRes?.data?.data?.url || downloadRes?.data?.url;
+      const downloadData = downloadRes?.data?.data || downloadRes?.data;
+      const pdfUrl = downloadData?.downloadUrl || downloadData?.url || downloadData?.pdfUrl;
       if (!pdfUrl) {
         Alert.alert('Preparing Invoice', 'Invoice download link is not ready yet. Please check Booking Details in a moment.');
         setIsDownloadingInvoice(false);

@@ -21,6 +21,7 @@ import { useAuthStore } from '@/store';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import * as ImagePicker from 'expo-image-picker';
+import * as Location from 'expo-location';
 
 interface MenuDetail {
   title: string;
@@ -99,6 +100,7 @@ export default function ProfileScreen() {
   const [phone, setPhone] = useState(user?.phone || '');
   const [experience, setExperience] = useState(user?.experience || '');
   const [location, setLocation] = useState(user?.location || '');
+  const [liveLocationLabel, setLiveLocationLabel] = useState('');
   const [description, setDescription] = useState(user?.description || '');
   const [sports, setSports] = useState(user?.sports?.join(', ') || '');
   const [idProof, setIdProof] = useState(user?.idProof || '');
@@ -192,9 +194,37 @@ export default function ProfileScreen() {
       ? rawSports.split(',').map((s: string) => s.trim()).filter(Boolean)
       : [];
 
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const { status } = await Location.getForegroundPermissionsAsync();
+        if (status !== 'granted' || !mounted) return;
+        const pos =
+          (await Location.getLastKnownPositionAsync().catch(() => null)) ||
+          (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null));
+        if (!mounted || !pos?.coords) return;
+        const rev = await Location.reverseGeocodeAsync({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+        }).catch(() => []);
+        if (mounted && rev?.[0]) {
+          const area = (rev[0].district || rev[0].subregion || '').trim();
+          const cityVal = (rev[0].city || rev[0].region || '').trim();
+          const label = area && cityVal && area.toLowerCase() !== cityVal.toLowerCase() ? `${area}, ${cityVal}` : (cityVal || area);
+          if (label) {
+            setLiveLocationLabel(label);
+            setLocation((prev) => prev || label);
+          }
+        }
+      } catch (_) {}
+    })();
+    return () => { mounted = false; };
+  }, []);
+
   const rawLoc = user?.role === 'coach' 
-    ? (profile?.profile?.address?.city || profile?.profile?.address || user?.location) 
-    : (userProfile?.address || userProfile?.location || user?.location);
+    ? (profile?.profile?.address?.city || profile?.profile?.address || user?.location || liveLocationLabel) 
+    : (userProfile?.address || userProfile?.location || userProfile?.city || user?.location || liveLocationLabel);
 
   const displayProfile = {
     name: sanitizeString(
