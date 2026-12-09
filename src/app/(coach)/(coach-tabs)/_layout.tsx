@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Platform, View, Text } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuthStore } from '@/store';
+import { GlassTabBar } from '@/components/ui/GlassTabBar';
 
 export default function CoachTabLayout() {
   const router = useRouter();
@@ -27,36 +28,9 @@ export default function CoachTabLayout() {
   }, [user, token, isLoading, router]);
 
   return (
-    <Tabs 
-      screenOptions={{ 
-        headerShown: false, 
-        tabBarActiveTintColor: '#FF5100',
-        tabBarInactiveTintColor: '#9CA3AF',
-        tabBarActiveBackgroundColor: '#FFF0E6',
-        tabBarItemStyle: {
-          borderRadius: 12,
-          marginHorizontal: 6,
-          marginVertical: 2,
-        },
-        tabBarStyle: {
-          backgroundColor: '#FFFFFF',
-          borderTopColor: '#F3F4F6',
-          borderTopWidth: 1,
-          height: 58 + bottomPadding,
-          paddingBottom: bottomPadding,
-          paddingTop: 6,
-          elevation: 8,
-          shadowColor: '#0F2C59',
-          shadowOffset: { width: 0, height: -4 },
-          shadowOpacity: 0.06,
-          shadowRadius: 12,
-        },
-        tabBarLabelStyle: {
-          fontSize: 11,
-          fontWeight: '600',
-          marginBottom: 4,
-        },
-      }}
+    <Tabs
+      tabBar={(props) => <GlassTabBar {...props} />}
+      screenOptions={{ headerShown: false }}
     >
       <Tabs.Screen 
         name="coach-dashboard" 
@@ -76,7 +50,7 @@ export default function CoachTabLayout() {
         name="activity" 
         options={{ 
           title: 'Activity',
-          tabBarIcon: ({ color }) => <Ionicons name="list-outline" size={22} color={typeof color === 'string' ? color : undefined} />
+          tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? "list" : "list-outline"} size={20} color={typeof color === 'string' ? color : undefined} />
         }} 
       />
       <Tabs.Screen 

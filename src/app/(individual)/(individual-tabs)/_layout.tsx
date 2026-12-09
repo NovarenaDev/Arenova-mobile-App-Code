@@ -4,6 +4,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Platform, Alert } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuthStore } from '@/store';
+import { GlassTabBar } from '@/components/ui/GlassTabBar';
 
 export default function IndividualTabLayout() {
   const router = useRouter();
@@ -26,39 +27,9 @@ export default function IndividualTabLayout() {
   }, [user, token, isLoading, router]);
 
   return (
-    <Tabs 
-      screenOptions={{ 
-        headerShown: false, 
-        tabBarActiveTintColor: '#FF5100',
-        tabBarInactiveTintColor: '#9CA3AF',
-        tabBarActiveBackgroundColor: '#FFF0E6',
-        tabBarAllowFontScaling: false,
-        tabBarItemStyle: {
-          borderRadius: 12,
-          marginHorizontal: 1,
-          marginVertical: 3,
-          paddingHorizontal: 0,
-        },
-        tabBarStyle: {
-          backgroundColor: '#FFFFFF',
-          borderTopColor: '#F3F4F6',
-          borderTopWidth: 1,
-          height: barHeight,
-          paddingBottom: bottomPadding,
-          paddingTop: 6,
-          paddingHorizontal: 4,
-          elevation: 8,
-          shadowColor: '#0F2C59',
-          shadowOffset: { width: 0, height: -4 },
-          shadowOpacity: 0.06,
-          shadowRadius: 12,
-        },
-        tabBarLabelStyle: {
-          fontSize: 10,
-          fontWeight: '600',
-          marginBottom: 2,
-        },
-      }}
+    <Tabs
+      tabBar={(props) => <GlassTabBar {...props} />}
+      screenOptions={{ headerShown: false }}
     >
       <Tabs.Screen 
         name="individual-dashboard" 
@@ -70,7 +41,6 @@ export default function IndividualTabLayout() {
       <Tabs.Screen 
         name="venues" 
         options={{ 
-          href: null,
           title: 'Venues',
           tabBarIcon: ({ focused, color }) => <Ionicons name={focused ? 'location' : 'location-outline'} size={20} color={typeof color === 'string' ? color : undefined} />
         }} 

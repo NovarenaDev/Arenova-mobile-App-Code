@@ -270,7 +270,6 @@ export default function IndividualDashboard() {
             </Typography>
           </TouchableOpacity>
 
-          {/* Venues quick-action card temporarily held per client request
           <TouchableOpacity
             onPress={() => router.push('/(individual)/venues')}
             activeOpacity={0.85}
@@ -284,7 +283,6 @@ export default function IndividualDashboard() {
               Find and book venues
             </Typography>
           </TouchableOpacity>
-          */}
         </View>
 
         {/* Training Overview Card (Real Data) */}
@@ -334,7 +332,7 @@ export default function IndividualDashboard() {
           </View>
         </View>
 
-        {/* <GoToVenuesCard onSeeAllPress={() => router.push('/(individual)/(individual-tabs)/venues')} /> */}
+        <GoToVenuesCard onSeeAllPress={() => router.push('/(individual)/(individual-tabs)/venues')} />
 
         <View className="px-6 pb-12">
           {hasBookings ? (

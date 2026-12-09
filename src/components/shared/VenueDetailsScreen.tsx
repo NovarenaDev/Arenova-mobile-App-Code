@@ -352,7 +352,7 @@ export default function VenueDetailsScreen() {
     const occId = selectedCourt?.occurrenceId || selectedSlot.occurrenceId || selectedSlot._id || selectedSlot.id;
     const courtIdVal = selectedCourt?.courtId ? String(selectedCourt.courtId) : (selectedSlot.courtId ? String(selectedSlot.courtId) : '');
     const courtNameVal = selectedCourt?.courtName || selectedSlot.courtName || '';
-    if (!courtIdVal || (slotCourts.length > 0 && (!selectedCourt || selectedCourt.bookable !== true))) {
+    if (slotCourts.length > 0 && (!selectedCourt || selectedCourt.bookable !== true)) {
       Alert.alert('Select a Court', 'Please select an available court for this session.');
       return;
     }

@@ -184,7 +184,7 @@ export default function SelectDateScreen() {
         return [];
       }
     },
-    enabled: false, // Venues temporarily on hold per client request
+    enabled: !!coachSport,
   });
 
   const availableVenues = useMemo(() => {
@@ -282,8 +282,7 @@ export default function SelectDateScreen() {
     queryKey: ['coachSlots', coachId, activeVenue?.id, selectedDate, coachSport, selectedPlayerId, coords?.lat, coords?.lng],
     queryFn: async () => {
       if (!coachId || !selectedDate) return null;
-      // Venues flow temporarily on hold per client request; use direct coach slots
-      if (false && activeVenue?.id && coachSport) {
+      if (activeVenue?.id && coachSport) {
         try {
           const v2Params: any = {
             ...(coords ? { lat: coords?.lat, lng: coords?.lng } : {}),
@@ -297,7 +296,7 @@ export default function SelectDateScreen() {
           }
           const v2Res = await api.get(`/v2/venues/${activeVenue.id}/slots`, { params: v2Params });
           const v2Slots = v2Res.data?.data?.slots;
-          if (Array.isArray(v2Slots)) {
+          if (Array.isArray(v2Slots) && v2Slots.length > 0) {
             const seen = new Set<string>();
             const deduped = v2Slots.filter((s: any, idx: number) => {
               const key = `${s.occurrenceId || s._id || s.id || idx}_${s.startAt || s.startTime || ''}_${s.endAt || s.endTime || ''}`;
@@ -327,7 +326,6 @@ export default function SelectDateScreen() {
             };
           }
         } catch (_) {}
-        return { data: [] };
       }
       try {
         const res = await api.get(`/slots/coaches/${coachId}/slots`, { params: { date: selectedDate, ...(coachSport ? { sport: coachSport } : {}) } });
@@ -534,7 +532,23 @@ export default function SelectDateScreen() {
     const sessionTitle = resolveSessionTitle(selectedSlot, coach) || `${resolvedSport} Coaching`;
     const childIdsParam = selectedPlayers.filter(p => p.isChild).map(p => p.id).join(',');
     const studentNamesParam = selectedPlayers.map(p => p.name).join(', ') || user?.name || 'Player';
-    const fullLocation = coachLocation || resolvedVenueCity || venueName || 'Training Location';
+    const fullLocation = venueName
+      ? (resolvedVenueCity && resolvedVenueCity !== venueName ? `${venueName}, ${resolvedVenueCity}` : venueName)
+      : (coachLocation || resolvedVenueCity || 'Training Location');
+
+    const slotCourts: any[] = Array.isArray((selectedSlot as any).courts) ? (selectedSlot as any).courts : [];
+    const chosenCourt =
+      slotCourts.find((c: any) => String(c.courtId) === String(selectedCourtId)) ||
+      slotCourts.find((c: any) => c.bookable === true) ||
+      null;
+    if (slotCourts.length > 0 && (!chosenCourt || chosenCourt.bookable !== true)) {
+      Alert.alert('Select a Court', 'Please select an available court for this session.');
+      return;
+    }
+
+    const occId = chosenCourt?.occurrenceId || (selectedSlot as any).occurrenceId || '';
+    const courtIdVal = chosenCourt?.courtId ? String(chosenCourt.courtId) : ((selectedSlot as any).courtId || '');
+    const courtNameVal = chosenCourt?.courtName || (selectedSlot as any).courtName || '';
     const participantIdVal = selectedPlayer?.id || user?.id || '';
 
     router.push({
@@ -542,13 +556,13 @@ export default function SelectDateScreen() {
       params: {
         coachId: coachId || '',
         slotId: selectedSlotId,
-        occurrenceId: '',
-        courtId: '',
-        courtName: '',
+        occurrenceId: occId,
+        courtId: courtIdVal,
+        courtName: courtNameVal,
         participantId: participantIdVal,
         lat: coords ? String(coords.lat) : '',
         lng: coords ? String(coords.lng) : '',
-        venueId: '',
+        venueId: activeVenue?.id || '',
         venueConfirmed: 'true',
         childId: selectedPlayer?.isChild ? selectedPlayer.id : '',
         childIds: childIdsParam,
@@ -564,8 +578,8 @@ export default function SelectDateScreen() {
         coachSport: resolvedSport,
         sessionTitle,
         location: fullLocation,
-        venueName: fullLocation,
-        venueCity: coachLocation || '',
+        venueName: venueName || fullLocation,
+        venueCity: resolvedVenueCity || coachLocation || '',
         coachExperience: String(experience),
         coachRating: String(rating),
         coachReviews: String(reviews),
@@ -769,13 +783,13 @@ export default function SelectDateScreen() {
             </View>
           )}
 
-          {/* 3. Select & Confirm Venue temporarily held per client request
+          {/* 3. Select Venue */}
           <View className="bg-white rounded-2xl p-3.5 mb-3 shadow-sm border border-gray-100">
             <View className="flex-row items-center justify-between mb-2.5">
               <View className="flex-row items-center">
                 <Ionicons name="location-outline" size={17} color="#0F2C59" />
                 <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px] ml-1.5">
-                  Select & Confirm Venue
+                  Coaching Venue
                 </Typography>
               </View>
               <TouchableOpacity onPress={() => setVenueModalVisible(true)}>
@@ -823,12 +837,11 @@ export default function SelectDateScreen() {
                 className="bg-[#FFF8F4] border border-orange-200 rounded-xl p-3.5 items-center"
               >
                 <Typography variant="caption" weight="bold" className="font-outfit-bold text-[13px]" style={{ color: '#FF5100' }}>
-                  + Select a Venue to Continue
+                  + Select a Venue
                 </Typography>
               </TouchableOpacity>
             )}
           </View>
-          */}
 
           {/* 4. Select Date */}
           <View className="bg-white rounded-2xl p-3.5 mb-3 shadow-sm border border-gray-100">

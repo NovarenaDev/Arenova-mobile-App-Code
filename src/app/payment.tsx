@@ -217,18 +217,6 @@ export default function PaymentScreen() {
 
     try {
       if (occurrenceId) {
-        if (!courtId) {
-          setIsProcessing(false);
-          payInFlightRef.current = false;
-          showThemedModal({
-            title: 'Court Selection Required',
-            message: 'Please go back and select an available court for this time slot.',
-            variant: 'warning',
-            iconName: 'alert-circle-outline',
-            confirmText: 'OK'
-          });
-          return;
-        }
         if (holdInfo?.orderId) {
           try {
             const checkRes = await api.get(`/v2/bookings/orders/${holdInfo.orderId}`);
@@ -258,7 +246,7 @@ export default function PaymentScreen() {
 
         const v2OrderPayload: any = {
           occurrenceId,
-          courtId,
+          ...(courtId ? { courtId } : {}),
           coachId: coachId || '',
           participantId: participantId || childId || user?.id || '',
           idempotencyKey,

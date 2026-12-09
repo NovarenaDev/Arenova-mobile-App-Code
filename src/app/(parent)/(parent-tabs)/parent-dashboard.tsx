@@ -317,7 +317,6 @@ export default function ParentDashboard() {
             </Typography>
           </TouchableOpacity>
 
-          {/* Venues quick-action card temporarily held per client request
           <TouchableOpacity
             onPress={() => router.push('/(parent)/venues')}
             activeOpacity={0.85}
@@ -331,7 +330,6 @@ export default function ParentDashboard() {
               Find and book venues
             </Typography>
           </TouchableOpacity>
-          */}
         </View>
 
         {/* Family Overview Card (Real Data) */}
@@ -381,7 +379,7 @@ export default function ParentDashboard() {
           </View>
         </View>
 
-        {/* <GoToVenuesCard onSeeAllPress={() => router.push('/(parent)/(parent-tabs)/venues')} /> */}
+        <GoToVenuesCard onSeeAllPress={() => router.push('/(parent)/(parent-tabs)/venues')} />
 
         <View className="px-6 pb-12">
           {hasBookings ? (
