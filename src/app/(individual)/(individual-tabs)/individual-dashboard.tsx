@@ -1,6 +1,7 @@
-import React, { useRef, useEffect } from 'react';
-import { View, ScrollView, TouchableOpacity, ActivityIndicator, Image } from 'react-native';
+import React, { useRef, useEffect, useState } from 'react';
+import { View, ScrollView, TouchableOpacity, ActivityIndicator, Image, Alert, Linking } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Location from 'expo-location';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
 import { useRouter, useNavigation } from 'expo-router';
@@ -24,6 +25,55 @@ export default function IndividualDashboard() {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [liveLocationLabel, setLiveLocationLabel] = useState<string>('Detecting location...');
+  const [locationDenied, setLocationDenied] = useState<boolean>(false);
+
+  const fetchLiveLocation = async (promptIfDenied = false) => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setLocationDenied(true);
+        setLiveLocationLabel('Enable Location');
+        if (promptIfDenied) {
+          Alert.alert(
+            'Location Permission Needed',
+            'Please allow location access to find verified coaches within 5 km of you.',
+            [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Open Settings', onPress: () => Linking.openSettings() },
+            ]
+          );
+        }
+        return;
+      }
+      setLocationDenied(false);
+      const pos =
+        (await Location.getLastKnownPositionAsync().catch(() => null)) ||
+        (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null));
+      if (!pos?.coords) {
+        setLiveLocationLabel('Tap to retry GPS');
+        return;
+      }
+      const rev = await Location.reverseGeocodeAsync({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+      }).catch(() => []);
+      if (rev?.[0]) {
+        const area = (rev[0].district || rev[0].subregion || '').trim();
+        const city = (rev[0].city || rev[0].region || '').trim();
+        const label = area && city && area.toLowerCase() !== city.toLowerCase() ? `${area}, ${city}` : (city || area || 'Current Location');
+        setLiveLocationLabel(label);
+      } else {
+        setLiveLocationLabel('Current Location');
+      }
+    } catch {
+      setLiveLocationLabel('Tap to retry GPS');
+    }
+  };
+
+  useEffect(() => {
+    fetchLiveLocation(false);
+  }, []);
 
   useEffect(() => {
     const unsubscribe = navigation.addListener('tabPress' as any, () => {
@@ -131,7 +181,7 @@ export default function IndividualDashboard() {
               backgroundColor: 'rgba(255, 81, 0, 0.14)',
             }}
           />
-          <View className="flex-row justify-between items-center mb-5">
+          <View className="flex-row justify-between items-center mb-3">
             <Image
               source={require('../../../../assets/images/arenova_logo.png')}
               style={{ width: 124, height: 34 }}
@@ -144,6 +194,17 @@ export default function IndividualDashboard() {
               </TouchableOpacity>
             </View>
           </View>
+
+          <TouchableOpacity
+            onPress={() => fetchLiveLocation(locationDenied)}
+            activeOpacity={0.8}
+            className="self-start flex-row items-center bg-white/15 border border-white/25 px-3 py-1 rounded-full mb-3.5"
+          >
+            <Ionicons name="location-sharp" size={13} color="#FF5100" />
+            <Typography variant="caption" color="white" weight="semibold" className="ml-1.5 font-outfit-semibold text-[11px] max-w-[210px]" numberOfLines={1}>
+              {liveLocationLabel}
+            </Typography>
+          </TouchableOpacity>
 
           <View className="self-start">
             <Typography variant="h1" color="white" weight="bold" className="font-outfit-bold text-[26px]">
@@ -269,20 +330,6 @@ export default function IndividualDashboard() {
               Join, interact & stay updated
             </Typography>
           </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => router.push('/(individual)/venues')}
-            activeOpacity={0.85}
-            className="flex-1 rounded-2xl bg-[#FF5100] px-2.5 py-4 items-center justify-center shadow-sm min-h-[112px]"
-          >
-            <Ionicons name="location" size={26} color="white" />
-            <Typography variant="body2" color="white" weight="bold" align="center" className="font-outfit-bold text-[14px] mt-2">
-              Venues
-            </Typography>
-            <Typography variant="caption" color="white" align="center" className="font-outfit text-[10px] opacity-90 leading-3.5 mt-0.5 text-center">
-              Find and book venues
-            </Typography>
-          </TouchableOpacity>
         </View>
 
         {/* Training Overview Card (Real Data) */}
@@ -331,8 +378,6 @@ export default function IndividualDashboard() {
             </View>
           </View>
         </View>
-
-        <GoToVenuesCard onSeeAllPress={() => router.push('/(individual)/(individual-tabs)/venues')} />
 
         <View className="px-6 pb-12">
           {hasBookings ? (

@@ -9,6 +9,7 @@ import { api, RAZORPAY_KEY_ID } from '@/services/api';
 import { queryClient } from '@/services/queryClient';
 import { useAuthStore, showThemedModal } from '@/store';
 import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
+import { calculateDistanceKm } from '@/utils/customerCommunities';
 
 export default function PaymentScreen() {
   const insets = useSafeAreaInsets();
@@ -116,6 +117,17 @@ export default function PaymentScreen() {
     coachReviews,
     unitPrice,
     sessionType,
+    savedCommunityId,
+    rawStartTime,
+    coachBaseLat,
+    coachBaseLng,
+    communityName,
+    communityAddress,
+    communityCity,
+    communityContact,
+    communityBlockTower,
+    communityLandmark,
+    communityInstructions,
   } = useLocalSearchParams<{ 
     slotId?: string; 
     occurrenceId?: string;
@@ -126,6 +138,17 @@ export default function PaymentScreen() {
     participantId?: string;
     lat?: string;
     lng?: string;
+    savedCommunityId?: string;
+    rawStartTime?: string;
+    coachBaseLat?: string;
+    coachBaseLng?: string;
+    communityName?: string;
+    communityAddress?: string;
+    communityCity?: string;
+    communityContact?: string;
+    communityBlockTower?: string;
+    communityLandmark?: string;
+    communityInstructions?: string;
     childId?: string; 
     childIds?: string;
     attendeeCount?: string;
@@ -150,6 +173,58 @@ export default function PaymentScreen() {
 
   const [isVenueConfirmed, setIsVenueConfirmed] = useState(true);
   const hasValidVenue = true;
+
+  const [v3Quote, setV3Quote] = useState<{
+    quoteToken: string;
+    coachingPaise: number;
+    convenienceFeePaise: number;
+    platformGstPaise: number;
+    totalPayablePaise: number;
+    quoteExpiresAt?: string;
+  } | null>(null);
+  const [directCheckoutUnavailableMsg, setDirectCheckoutUnavailableMsg] = useState<string | null>(null);
+  const [facilityConfirmed, setFacilityConfirmed] = useState(false);
+
+  React.useEffect(() => {
+    if (!savedCommunityId || savedCommunityId.startsWith('comm_') || !coachId || !rawStartTime || occurrenceId || !lat || !lng) {
+      return;
+    }
+    let mounted = true;
+    (async () => {
+      try {
+        const res = await api.post('/v3/bookings/quote', {
+          coachId,
+          savedCommunityId,
+          ...(childId ? { participantId: childId } : {}),
+          sport: coachSport || 'Badminton',
+          date,
+          startTime: rawStartTime,
+          lat: Number(lat),
+          lng: Number(lng),
+        });
+        const d = res.data?.data || res.data;
+        if (mounted && d?.quoteToken) {
+          setV3Quote({
+            quoteToken: d.quoteToken,
+            coachingPaise: Number(d.coachingPaise ?? 0),
+            convenienceFeePaise: Number(d.convenienceFeePaise ?? 0),
+            platformGstPaise: Number(d.platformGstPaise ?? 0),
+            totalPayablePaise: Number(d.totalPayablePaise ?? 0),
+            quoteExpiresAt: d.quoteExpiresAt,
+          });
+          setDirectCheckoutUnavailableMsg(null);
+        }
+      } catch (err: any) {
+        if (!mounted) return;
+        const status = err?.response?.status;
+        const code = err?.response?.data?.code || err?.response?.data?.errorCode || '';
+        if (status === 503 || code === 'DIRECT_CHECKOUT_SANDBOX_ONLY' || code === 'DIRECT_SERVICING_DISABLED') {
+          setDirectCheckoutUnavailableMsg("Online coaching payments aren't available yet.");
+        }
+      }
+    })();
+    return () => { mounted = false; };
+  }, [savedCommunityId, coachId, rawStartTime, occurrenceId, lat, lng, childId, coachSport, date]);
 
   React.useEffect(() => {
     if (!occurrenceId || (!holdInfo?.orderId && !holdInfo?.holdId)) return;
@@ -181,10 +256,30 @@ export default function PaymentScreen() {
   const parsedAttendees = Math.max(Number(attendeeCount || 1), 1);
   const parsedUnitPrice = Number(unitPrice || price || 0);
   const sessionFee = Number(totalAmount || (parsedUnitPrice * parsedAttendees) || 0);
-  const computedTotal = sessionFee;
+  const computedTotal = v3Quote?.totalPayablePaise
+    ? Math.round(v3Quote.totalPayablePaise / 100)
+    : sessionFee;
 
   const handlePayment = async () => {
     if (payInFlightRef.current) return;
+    if (lat && lng && coachBaseLat && coachBaseLng) {
+      const distKm = calculateDistanceKm(
+        Number(coachBaseLat),
+        Number(coachBaseLng),
+        Number(lat),
+        Number(lng)
+      );
+      if (!Number.isNaN(distKm) && distKm > 5) {
+        showThemedModal({
+          title: 'Coach Unavailable',
+          message: 'This Coach is unavailable at the selected community location. Please select another Coach.',
+          variant: 'danger',
+          iconName: 'location-outline',
+          confirmText: 'OK'
+        });
+        return;
+      }
+    }
     if (!slotId && !occurrenceId) {
       showThemedModal({
         title: 'Slot Error',
@@ -216,6 +311,71 @@ export default function PaymentScreen() {
     setIsProcessing(true);
 
     try {
+      if (v3Quote?.quoteToken && savedCommunityId && coachId && rawStartTime) {
+        if (!facilityConfirmed) {
+          setIsProcessing(false);
+          payInFlightRef.current = false;
+          showThemedModal({
+            title: 'Facility Access Confirmation',
+            message: 'Please confirm that you have arranged community facility/court access for this session.',
+            variant: 'warning',
+            iconName: 'alert-circle-outline',
+            confirmText: 'OK'
+          });
+          return;
+        }
+        const v3OrderRes = await api.post('/v3/bookings/orders', {
+          coachId,
+          savedCommunityId,
+          ...(childId ? { participantId: childId } : {}),
+          sport: coachSport || 'Badminton',
+          date,
+          startTime: rawStartTime,
+          lat: Number(lat),
+          lng: Number(lng),
+          quoteToken: v3Quote.quoteToken,
+          facilityConfirmed: true,
+          idempotencyKey,
+        });
+        const v3Data = v3OrderRes.data?.data || v3OrderRes.data;
+        setHoldInfo({
+          holdId: v3Data.reservationId || v3Data.holdId,
+          orderId: v3Data.orderId,
+          status: v3Data.status,
+          expiresAt: v3Data.expiresAt,
+        });
+        if (v3Data.status === 'CONFIRMED' && v3Data.bookingId) {
+          setIsProcessing(false);
+          payInFlightRef.current = false;
+          router.push({
+            pathname: '/booking-confirmed',
+            params: {
+              bookingId: v3Data.bookingId,
+              coachName: coachName || 'Coach',
+              studentName: studentName || 'Attendee',
+              sport: coachSport || 'Sports',
+              sessionTitle: sessionTitle || `${coachSport || 'Sports'} Coaching`,
+              date: date || 'Scheduled Date',
+              time: time || 'Time TBD',
+              location: location || '',
+              venueName: venueName || '',
+              amount: String(v3Data.amountPaise ? Math.round(v3Data.amountPaise / 100) : computedTotal),
+            }
+          });
+          return;
+        }
+        setRazorpayOrder({
+          orderId: v3Data.orderId,
+          amount: v3Data.amountPaise || v3Quote.totalPayablePaise,
+          keyId: v3Data.gatewayKeyId || RAZORPAY_KEY_ID,
+          currency: v3Data.currency || 'INR',
+        });
+        setIsRazorpayModalVisible(true);
+        setIsProcessing(false);
+        payInFlightRef.current = false;
+        return;
+      }
+
       if (occurrenceId) {
         if (holdInfo?.orderId) {
           try {
@@ -323,6 +483,18 @@ export default function PaymentScreen() {
       if (studentName) {
         orderPayload.studentName = studentName;
       }
+      if (communityName) {
+        orderPayload.community = {
+          name: communityName,
+          address: communityAddress || '',
+          city: communityCity || '',
+          contactNumber: communityContact || '',
+          ...(lat && lng ? { lat: Number(lat), lng: Number(lng) } : {}),
+          ...(communityBlockTower ? { blockTower: communityBlockTower } : {}),
+          ...(communityLandmark ? { landmark: communityLandmark } : {}),
+          ...(communityInstructions ? { facilityInstructions: communityInstructions } : {}),
+        };
+      }
 
       const orderRes = await api.post('/bookings/create-order', orderPayload);
       const orderData = orderRes.data?.data || orderRes.data;
@@ -361,6 +533,39 @@ export default function PaymentScreen() {
       if (data.status === 'success') {
         setIsRazorpayModalVisible(false);
         setIsProcessing(true);
+
+        if (v3Quote?.quoteToken) {
+          const v3VerifyRes = await api.post('/v3/bookings/verify-payment', {
+            razorpay_order_id: data.razorpay_order_id || razorpayOrder?.orderId,
+            razorpay_payment_id: data.razorpay_payment_id,
+            razorpay_signature: data.razorpay_signature,
+          });
+          const v3Data = v3VerifyRes.data?.data || v3VerifyRes.data;
+          const resolvedBookingId = v3Data?.bookingId || v3Data?._id || v3Data?.id || '';
+          queryClient.invalidateQueries({ queryKey: ['myBookings'] });
+          queryClient.invalidateQueries({ queryKey: ['playerBookings'] });
+          queryClient.invalidateQueries({ queryKey: ['parentBookings'] });
+          queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
+          setIsProcessing(false);
+          payInFlightRef.current = false;
+          router.push({
+            pathname: '/booking-confirmed',
+            params: {
+              bookingId: resolvedBookingId,
+              coachName: coachName || 'Coach',
+              studentName: studentName || 'Attendee',
+              sport: coachSport || 'Sports',
+              sessionTitle: sessionTitle || `${coachSport || 'Sports'} Coaching`,
+              date: date || 'Scheduled Date',
+              time: time || 'Time TBD',
+              location: location || '',
+              venueName: venueName || '',
+              amount: computedTotal.toString(),
+              txnId: data.razorpay_payment_id,
+            }
+          });
+          return;
+        }
 
         if (occurrenceId) {
           const v2VerifyRes = await api.post('/v2/bookings/verify-payment', {
@@ -910,12 +1115,12 @@ export default function PaymentScreen() {
               </View>
               <View className="flex-1 mr-2">
                 <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[13px]" numberOfLines={1}>
-                  {location || venueName || 'Training Location'}
+                  {communityName ? `${communityName}${communityBlockTower ? ` · ${communityBlockTower}` : ''}` : (location || venueName || 'Community Location')}
                 </Typography>
                 <View className="flex-row items-center mt-0.5">
                   <Ionicons name="navigate-outline" size={12} color="#64748B" />
                   <Typography variant="caption" color="muted" className="font-outfit text-[11px] ml-1" numberOfLines={1}>
-                    {venueCity || 'Confirmed Training Location'}
+                    {communityAddress ? `${communityAddress}, ${communityCity || ''}` : (venueCity || 'Confirmed Community Location')}
                   </Typography>
                 </View>
               </View>
@@ -1006,22 +1211,72 @@ export default function PaymentScreen() {
               {sessionType === 'group' ? `Group Session (${parsedAttendees} ${parsedAttendees === 1 ? 'Player' : 'Players'})` : 'Individual 1-on-1 Session'}
             </Typography>
             <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px]">
-              {parsedAttendees > 1 && parsedUnitPrice > 0 ? `₹${parsedUnitPrice} × ${parsedAttendees} = ₹${computedTotal}` : `₹${computedTotal}`}
+              ₹{v3Quote ? Math.round(v3Quote.coachingPaise / 100) : (parsedAttendees > 1 && parsedUnitPrice > 0 ? `${parsedUnitPrice} × ${parsedAttendees} = ₹${computedTotal}` : computedTotal)}
             </Typography>
           </View>
-          <View className="flex-row justify-between items-center mb-3">
-            <Typography variant="body2" color="text" className="font-outfit text-[13px]">Platform Fee & Taxes</Typography>
-            <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px]">Included</Typography>
-          </View>
+          {v3Quote ? (
+            <>
+              <View className="flex-row justify-between items-center mb-2">
+                <Typography variant="body2" color="text" className="font-outfit text-[13px]">Convenience Fee</Typography>
+                <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px]">
+                  ₹{(v3Quote.convenienceFeePaise / 100).toFixed(2)}
+                </Typography>
+              </View>
+              <View className="flex-row justify-between items-center mb-3">
+                <Typography variant="body2" color="text" className="font-outfit text-[13px]">Platform GST</Typography>
+                <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px]">
+                  ₹{(v3Quote.platformGstPaise / 100).toFixed(2)}
+                </Typography>
+              </View>
+            </>
+          ) : (
+            <View className="flex-row justify-between items-center mb-3">
+              <Typography variant="body2" color="text" className="font-outfit text-[13px]">Platform Fee & Taxes</Typography>
+              <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px]">Included</Typography>
+            </View>
+          )}
           <View className="bg-[#FFF8F4] rounded-xl px-3.5 py-2.5 flex-row justify-between items-center border border-orange-100">
             <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold text-[15px]">
               Total Payable
             </Typography>
             <Typography variant="h3" weight="bold" className="font-outfit-bold text-[18px]" style={{ color: '#FF5100' }}>
-              ₹{computedTotal}
+              ₹{v3Quote ? (v3Quote.totalPayablePaise / 100).toFixed(2) : computedTotal}
             </Typography>
           </View>
         </View>
+
+        {directCheckoutUnavailableMsg ? (
+          <View className="bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-4 flex-row items-start">
+            <Ionicons name="information-circle" size={20} color="#D97706" style={{ marginTop: 1 }} />
+            <View className="ml-2.5 flex-1">
+              <Typography variant="subtitle2" weight="bold" className="font-outfit-bold text-amber-900 text-[13px]">
+                {directCheckoutUnavailableMsg}
+              </Typography>
+              <Typography variant="caption" className="font-outfit text-amber-800 text-[11px] mt-0.5">
+                Your coach, time slot, and community selection are saved. Online payments will open once billing activation is enabled.
+              </Typography>
+            </View>
+          </View>
+        ) : null}
+
+        {v3Quote ? (
+          <TouchableOpacity
+            onPress={() => setFacilityConfirmed(!facilityConfirmed)}
+            activeOpacity={0.8}
+            className="flex-row items-center px-1 mb-3"
+          >
+            <View
+              className={`w-5 h-5 rounded-md items-center justify-center mr-2.5 ${
+                facilityConfirmed ? 'bg-[#FF5100]' : 'border border-gray-300 bg-white'
+              }`}
+            >
+              {facilityConfirmed && <Ionicons name="checkmark" size={13} color="#FFFFFF" />}
+            </View>
+            <Typography variant="caption" color="secondary" className="font-outfit text-[12px] flex-1">
+              I confirm community court/facility access is arranged for this session.
+            </Typography>
+          </TouchableOpacity>
+        ) : null}
 
         {/* Terms Checkbox */}
         <TouchableOpacity
@@ -1061,11 +1316,11 @@ export default function PaymentScreen() {
         }}
       >
         <TouchableOpacity
-          disabled={isProcessing || !agreedToTerms || !hasValidVenue || !isVenueConfirmed}
+          disabled={isProcessing || !agreedToTerms || !hasValidVenue || !isVenueConfirmed || Boolean(directCheckoutUnavailableMsg) || (Boolean(v3Quote) && !facilityConfirmed)}
           onPress={handlePayment}
           activeOpacity={0.88}
           className={`rounded-full py-3.5 flex-row items-center justify-center shadow-md ${
-            agreedToTerms && hasValidVenue && isVenueConfirmed ? 'bg-[#FF5100]' : 'bg-gray-300'
+            agreedToTerms && hasValidVenue && isVenueConfirmed && !directCheckoutUnavailableMsg && (!v3Quote || facilityConfirmed) ? 'bg-[#FF5100]' : 'bg-gray-300'
           }`}
         >
           {isProcessing ? (

@@ -1,12 +1,12 @@
 "use no memo";
 
-import React, { useState } from 'react';
-import { View, TouchableOpacity } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { Button, Typography } from '@/components/ui';
 import { safeGoBack } from '@/utils/navigation';
 import { Ionicons } from '@expo/vector-icons';
-import { Typography, Button } from '@/components/ui';
+import { router } from 'expo-router';
+import { useState } from 'react';
+import { TouchableOpacity, View } from 'react-native';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function RoleSelectionScreen() {
   const insets = useSafeAreaInsets();
@@ -21,7 +21,7 @@ export default function RoleSelectionScreen() {
   return (
     <SafeAreaView className="flex-1 bg-[#EEF3F9]">
       <View className="flex-1 px-6 pt-4">
-        
+
         <TouchableOpacity onPress={() => safeGoBack('/(auth)')} className="mb-8 p-2 -ml-2">
           <Ionicons name="arrow-back" size={28} color="#0F2C59" />
         </TouchableOpacity>
@@ -45,8 +45,8 @@ export default function RoleSelectionScreen() {
                 activeOpacity={0.8}
                 className="w-24"
               >
-                <View 
-                  className={isSelected 
+                <View
+                  className={isSelected
                     ? "items-center justify-center aspect-square rounded-xl border-2 bg-secondary border-secondary"
                     : "items-center justify-center aspect-square rounded-xl border-2 bg-white border-gray-200 shadow-sm"
                   }
@@ -56,16 +56,16 @@ export default function RoleSelectionScreen() {
                       <Ionicons name="checkmark" size={12} color="white" />
                     </View>
                   )}
-                  <Ionicons 
-                    name={role.icon as any} 
-                    size={48} 
-                    color={isSelected ? '#FFFFFF' : '#0F2C59'} 
+                  <Ionicons
+                    name={role.icon as any}
+                    size={48}
+                    color={isSelected ? '#FFFFFF' : '#0F2C59'}
                     className="mb-3"
                   />
                 </View>
-                <Typography 
-                  variant="subtitle2" 
-                  color="secondary" 
+                <Typography
+                  variant="subtitle2"
+                  color="secondary"
                   className="mt-3 text-center"
                   weight={isSelected ? 'bold' : 'medium'}
                 >
@@ -77,16 +77,16 @@ export default function RoleSelectionScreen() {
         </View>
 
         <View className="flex-1 justify-end" style={{ paddingBottom: Math.max(insets.bottom + 20, 40) }}>
-          <Button 
-            title="Register" 
+          <Button
+            title="Register"
             disabled={!selectedRole}
             onPress={() => {
               router.push({ pathname: '/(auth)/register', params: { role: selectedRole } });
             }}
           />
           <View className="h-4" />
-          <Button 
-            title="Login" 
+          <Button
+            title="Login"
             variant="outline"
             disabled={!selectedRole}
             onPress={() => router.push({ pathname: '/(auth)/login', params: { role: selectedRole } })}

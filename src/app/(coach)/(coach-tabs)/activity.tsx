@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, ScrollView, TouchableOpacity, ActivityIndicator, Alert, RefreshControl } from 'react-native';
+import { View, ScrollView, TouchableOpacity, ActivityIndicator, Alert, RefreshControl, Modal, TextInput } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button } from '@/components/ui';
@@ -8,6 +8,8 @@ import { safeGoBack } from '@/utils/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store';
+import { getQuickLocationCoordinates } from '@/utils/communityHelpers';
+import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
 import { 
   resolveSessionTime, 
   resolveSessionDate, 
@@ -36,6 +38,14 @@ export default function CoachActivityScreen() {
 
   const [selectedSessionForOtp, setSelectedSessionForOtp] = useState<any | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [actionModal, setActionModal] = useState<{
+    type: 'cancel' | 'report';
+    bookingId: string;
+    title: string;
+  } | null>(null);
+  const [actionReason, setActionReason] = useState('');
+  const [reportKind, setReportKind] = useState<'CUSTOMER_NO_SHOW' | 'CUSTOMER_FACILITY' | 'COACH_FACILITY' | 'UNEXPECTED_FACILITY' | 'INCOMPLETE'>('CUSTOMER_NO_SHOW');
+  const [evidenceRef, setEvidenceRef] = useState('');
 
   useEffect(() => {
     if (tab && (tab === 'current' || tab === 'upcoming' || tab === 'completed')) {
@@ -49,6 +59,9 @@ export default function CoachActivityScreen() {
     setIsRefreshing(true);
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['coachSessions'] }),
+      queryClient.invalidateQueries({ queryKey: ['coachUpcomingSessionsV2'] }),
+      queryClient.invalidateQueries({ queryKey: ['coachHistorySessionsV2'] }),
+      queryClient.invalidateQueries({ queryKey: ['coachReplacementProposals'] }),
       queryClient.invalidateQueries({ queryKey: ['segmentedSessions'] }),
       queryClient.invalidateQueries({ queryKey: ['coachDashboard'] })
     ]);
@@ -67,6 +80,11 @@ export default function CoachActivityScreen() {
     queryKey: ['coachUpcomingSessionsV2'],
     queryFn: async () => {
       try {
+        const resV3 = await api.get('/coach-app/v3/sessions', { params: { scope: 'UPCOMING', limit: 20, offset: 0 } });
+        const v3List = resV3.data?.data?.bookings || resV3.data?.data || [];
+        if (Array.isArray(v3List) && v3List.length > 0) return v3List;
+      } catch (_) {}
+      try {
         const res = await api.get('/coach-app/v2/sessions?scope=upcoming');
         return res.data?.data || res.data || [];
       } catch {
@@ -78,6 +96,11 @@ export default function CoachActivityScreen() {
   const { data: historyV2Sessions } = useQuery({
     queryKey: ['coachHistorySessionsV2'],
     queryFn: async () => {
+      try {
+        const resV3 = await api.get('/coach-app/v3/sessions', { params: { scope: 'HISTORY', limit: 20, offset: 0 } });
+        const v3List = resV3.data?.data?.bookings || resV3.data?.data || [];
+        if (Array.isArray(v3List) && v3List.length > 0) return v3List;
+      } catch (_) {}
       try {
         const res = await api.get('/coach-app/v2/sessions?scope=history');
         return res.data?.data || res.data || [];
@@ -119,9 +142,135 @@ export default function CoachActivityScreen() {
     }
   });
 
+  const { data: replacementProposals = [] } = useQuery({
+    queryKey: ['coachReplacementProposals'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v3/replacement-proposals');
+        const raw = res.data?.data?.proposals || res.data?.data?.bookings || res.data?.data || res.data?.proposals || [];
+        return Array.isArray(raw) ? raw : [];
+      } catch {
+        return [];
+      }
+    }
+  });
+
+  const respondReplacementMutation = useMutation({
+    mutationFn: async ({ id, accept, amountPaise }: { id: string; accept: boolean; amountPaise: number }) => {
+      const res = await api.post(`/coach-app/v3/sessions/${id}/replacement-consent`, {
+        accept,
+        amountPaise,
+      });
+      return res.data;
+    },
+    onSuccess: (_, vars) => {
+      queryClient.invalidateQueries({ queryKey: ['coachReplacementProposals'] });
+      queryClient.invalidateQueries({ queryKey: ['coachUpcomingSessionsV2'] });
+      queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
+      Alert.alert(
+        vars.accept ? 'Replacement Accepted' : 'Replacement Declined',
+        vars.accept
+          ? 'Your consent has been recorded. Waiting for customer confirmation.'
+          : 'You have declined this replacement proposal.'
+      );
+    },
+    onError: (err: any) => {
+      Alert.alert('Replacement Notice', getFriendlyApiErrorMessage(err, 'Unable to respond to replacement proposal.'));
+    }
+  });
+
+  const checkInMutation = useMutation({
+    mutationFn: async (sessionId: string) => {
+      const coords = await getQuickLocationCoordinates();
+      try {
+        const res = await api.post(`/coach-app/v3/sessions/${sessionId}/check-in`, {
+          lat: coords.latitude,
+          lng: coords.longitude,
+        });
+        return res.data;
+      } catch (errV3: any) {
+        if (errV3?.response?.status === 404) {
+          const resV2 = await api.post(`/coach-app/v2/sessions/${sessionId}/check-in`, {
+            lat: coords.latitude,
+            lng: coords.longitude,
+          });
+          return resV2.data;
+        }
+        throw errV3;
+      }
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['coachUpcomingSessionsV2'] });
+      queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
+      Alert.alert('Checked In', 'GPS arrival check-in recorded at the community venue.');
+    },
+    onError: (err: any) => {
+      Alert.alert('Check-In Notice', getFriendlyApiErrorMessage(err, 'Unable to check in. Ensure you are within 100m of the venue and within the check-in window.'));
+    }
+  });
+
+  const cancelSessionMutation = useMutation({
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
+      const res = await api.post(`/coach-app/v3/sessions/${id}/cancel`, { reason });
+      return res.data;
+    },
+    onSuccess: () => {
+      setActionModal(null);
+      setActionReason('');
+      queryClient.invalidateQueries({ queryKey: ['coachUpcomingSessionsV2'] });
+      queryClient.invalidateQueries({ queryKey: ['coachHistorySessionsV2'] });
+      queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
+      Alert.alert('Session Cancelled', 'Your assignment cancellation has been submitted.');
+    },
+    onError: (err: any) => {
+      Alert.alert('Cancellation Failed', getFriendlyApiErrorMessage(err, 'Unable to cancel this assignment.'));
+    }
+  });
+
+  const reportIssueMutation = useMutation({
+    mutationFn: async ({ id, kind, reason, evidenceReference }: { id: string; kind: string; reason: string; evidenceReference?: string }) => {
+      const res = await api.post(`/coach-app/v3/sessions/${id}/review-case`, {
+        kind,
+        reason,
+        ...(evidenceReference?.trim() ? { evidenceReference: evidenceReference.trim() } : {}),
+      });
+      return res.data;
+    },
+    onSuccess: () => {
+      setActionModal(null);
+      setActionReason('');
+      setEvidenceRef('');
+      queryClient.invalidateQueries({ queryKey: ['coachUpcomingSessionsV2'] });
+      queryClient.invalidateQueries({ queryKey: ['coachHistorySessionsV2'] });
+      Alert.alert('Report Submitted', 'Your session report has been submitted for admin review.');
+    },
+    onError: (err: any) => {
+      Alert.alert('Report Notice', getFriendlyApiErrorMessage(err, 'Unable to submit report right now.'));
+    }
+  });
+
   const endSessionMutation = useMutation({
     mutationFn: async (sessionId: string) => {
       markSessionAsLocallyCompleted(sessionId);
+      let coords: { latitude: number; longitude: number } | null = null;
+      try {
+        coords = await getQuickLocationCoordinates();
+      } catch (_) {}
+
+      if (coords) {
+        try {
+          const resV3 = await api.post(`/coach-app/v3/sessions/${sessionId}/complete`, {
+            lat: coords.latitude,
+            lng: coords.longitude,
+          });
+          return resV3.data;
+        } catch (errV3: any) {
+          if (errV3?.response?.status !== 404) {
+            throw errV3;
+          }
+        }
+      }
+
       try {
         const res = await api.put(`/coach-app/sessions/${sessionId}/end`);
         return res.data;
@@ -424,7 +573,51 @@ export default function CoachActivityScreen() {
         }
         contentContainerStyle={{ paddingLeft: 16, paddingRight: 16, paddingTop: 16, paddingBottom: Math.max(insets.bottom + 110, 130) }}
       >
-        
+        {Array.isArray(replacementProposals) && replacementProposals.length > 0 && (
+          <View className="mb-4">
+            <Typography variant="subtitle2" weight="bold" className="text-[#0F2C59] mb-2 font-outfit-bold">
+              Replacement Proposals ({replacementProposals.length})
+            </Typography>
+            {replacementProposals.map((prop: any) => {
+              const propId = prop.sessionId || prop.bookingId || prop._id || prop.id;
+              const amountPaise = Number(prop.amountPaise ?? prop.coachingAmountPaise ?? 0);
+              const amountRs = amountPaise > 0 ? `₹${Math.round(amountPaise / 100)}` : 'Standard rate';
+              return (
+                <View key={propId} className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 mb-2.5">
+                  <View className="flex-row justify-between items-center mb-1">
+                    <Typography variant="subtitle2" weight="bold" className="text-amber-900 font-outfit-bold">
+                      {prop.sport || 'Coaching'} • {prop.city || 'Community'}
+                    </Typography>
+                    <Typography variant="caption" weight="bold" className="text-amber-800">
+                      {amountRs}
+                    </Typography>
+                  </View>
+                  <Typography variant="caption" className="text-amber-800 mb-2">
+                    {prop.date || prop.localDate || ''} {prop.startTime ? `• ${prop.startTime}` : ''}
+                    {prop.deadline ? ` • Respond before ${new Date(prop.deadline).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+                  </Typography>
+                  <View className="flex-row gap-2">
+                    <TouchableOpacity
+                      disabled={respondReplacementMutation.isPending}
+                      onPress={() => respondReplacementMutation.mutate({ id: propId, accept: false, amountPaise })}
+                      className="flex-1 py-2 rounded-xl bg-white border border-amber-300 items-center"
+                    >
+                      <Typography variant="caption" weight="bold" className="text-amber-900">Decline</Typography>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      disabled={respondReplacementMutation.isPending}
+                      onPress={() => respondReplacementMutation.mutate({ id: propId, accept: true, amountPaise })}
+                      className="flex-1 py-2 rounded-xl bg-[#FF5100] items-center"
+                    >
+                      <Typography variant="caption" weight="bold" className="text-white">Accept</Typography>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              );
+            })}
+          </View>
+        )}
+
         {isSessionsLoading ? (
           <ActivityIndicator size="large" color="#FF5100" style={{ marginTop: 24 }} />
         ) : displayBookings.length === 0 ? (
@@ -647,6 +840,16 @@ export default function CoachActivityScreen() {
 
                     <View className="flex-row justify-end gap-2 items-center">
                       <TouchableOpacity
+                        disabled={checkInMutation.isPending}
+                        onPress={() => checkInMutation.mutate(booking.id)}
+                        className="px-3 py-2.5 rounded-xl bg-emerald-50 border border-emerald-200 items-center justify-center active:opacity-80"
+                      >
+                        <Typography variant="caption" weight="bold" className="text-emerald-700 text-xs font-outfit-bold">
+                          Check In
+                        </Typography>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
                         onPress={() => setSelectedSessionForOtp({
                           id: booking.id,
                           studentName: booking.name,
@@ -664,24 +867,16 @@ export default function CoachActivityScreen() {
                       </TouchableOpacity>
 
                       <TouchableOpacity
-                        onPress={() => router.push({
-                          pathname: '/session-summary',
-                          params: { 
-                            id: booking.id,
-                            status: 'accepted',
-                            studentName: booking.name,
-                            date: booking.date,
-                            time: booking.time,
-                            location: booking.location,
-                            price: booking.price,
-                            coachSport: booking.sport,
-                            sessionTitle: booking.title
-                          }
-                        })}
-                        className="px-3.5 py-2.5 rounded-xl bg-blue-50 border border-blue-200 items-center justify-center active:opacity-80"
+                        onPress={() => {
+                          setActionReason('');
+                          setReportKind('CUSTOMER_NO_SHOW');
+                          setEvidenceRef('');
+                          setActionModal({ type: 'report', bookingId: booking.id, title: booking.title || 'Session' });
+                        }}
+                        className="px-3 py-2.5 rounded-xl bg-amber-50 border border-amber-200 items-center justify-center active:opacity-80"
                       >
-                        <Typography variant="subtitle2" className="text-blue-700 text-xs font-outfit-bold">
-                          Details
+                        <Typography variant="caption" weight="bold" className="text-amber-700 text-xs font-outfit-bold">
+                          Report
                         </Typography>
                       </TouchableOpacity>
                     </View>
@@ -709,6 +904,18 @@ export default function CoachActivityScreen() {
                       >
                         <Typography variant="caption" weight="bold" className="text-white text-xs font-outfit-bold">
                           {booking.timing?.minutesUntilStart < 60 ? `Starts in ${booking.timing.minutesUntilStart}m` : (booking.timing?.timingLabel || 'Upcoming')}
+                        </Typography>
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => {
+                          setActionReason('');
+                          setActionModal({ type: 'cancel', bookingId: booking.id, title: booking.title || 'Session' });
+                        }}
+                        className="px-3 py-2.5 rounded-xl bg-red-50 border border-red-200 items-center justify-center active:opacity-80"
+                      >
+                        <Typography variant="subtitle2" className="text-red-700 text-xs font-outfit-bold">
+                          Cancel
                         </Typography>
                       </TouchableOpacity>
 
@@ -751,6 +958,8 @@ export default function CoachActivityScreen() {
           setSelectedSessionForOtp(null);
           await Promise.all([
             queryClient.invalidateQueries({ queryKey: ['coachSessions'] }),
+            queryClient.invalidateQueries({ queryKey: ['coachUpcomingSessionsV2'] }),
+            queryClient.invalidateQueries({ queryKey: ['coachHistorySessionsV2'] }),
             queryClient.invalidateQueries({ queryKey: ['segmentedSessions'] }),
             queryClient.invalidateQueries({ queryKey: ['coachDashboard'] })
           ]);
@@ -761,6 +970,83 @@ export default function CoachActivityScreen() {
           );
         }}
       />
+
+      <Modal visible={!!actionModal} transparent animationType="fade" onRequestClose={() => setActionModal(null)}>
+        <View className="flex-1 bg-black/50 justify-center px-5">
+          <View className="bg-white rounded-3xl p-5">
+            <Typography variant="h4" weight="bold" className="text-[#0F2C59] mb-1">
+              {actionModal?.type === 'cancel' ? 'Cancel Assignment' : 'Report Session Issue'}
+            </Typography>
+            <Typography variant="caption" color="muted" className="mb-3">
+              {actionModal?.title}
+            </Typography>
+
+            {actionModal?.type === 'report' && (
+              <View className="flex-row flex-wrap gap-1.5 mb-3">
+                {(['CUSTOMER_NO_SHOW', 'CUSTOMER_FACILITY', 'COACH_FACILITY', 'UNEXPECTED_FACILITY', 'INCOMPLETE'] as const).map((k) => (
+                  <TouchableOpacity
+                    key={k}
+                    onPress={() => setReportKind(k)}
+                    className={`px-2.5 py-1.5 rounded-lg border ${reportKind === k ? 'bg-[#0F2C59] border-[#0F2C59]' : 'bg-gray-50 border-gray-200'}`}
+                  >
+                    <Typography variant="caption" className={reportKind === k ? 'text-white font-bold text-[10px]' : 'text-gray-700 text-[10px]'}>
+                      {k.replace(/_/g, ' ')}
+                    </Typography>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
+            <TextInput
+              value={actionReason}
+              onChangeText={setActionReason}
+              placeholder={actionModal?.type === 'cancel' ? 'Reason for cancellation...' : 'Describe the issue...'}
+              multiline
+              className="bg-gray-50 border border-gray-200 rounded-xl p-3 text-sm text-gray-900 min-h-[80px] mb-3"
+            />
+
+            {actionModal?.type === 'report' && (
+              <TextInput
+                value={evidenceRef}
+                onChangeText={setEvidenceRef}
+                placeholder="Evidence / Support reference (optional)"
+                className="bg-gray-50 border border-gray-200 rounded-xl p-3 text-sm text-gray-900 mb-3"
+              />
+            )}
+
+            <View className="flex-row gap-2">
+              <TouchableOpacity
+                onPress={() => setActionModal(null)}
+                className="flex-1 py-3 rounded-xl bg-gray-100 items-center"
+              >
+                <Typography variant="subtitle2" weight="bold" className="text-gray-700">Close</Typography>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={cancelSessionMutation.isPending || reportIssueMutation.isPending}
+                onPress={() => {
+                  if (!actionReason.trim()) {
+                    Alert.alert('Reason Required', 'Please enter a brief reason.');
+                    return;
+                  }
+                  if (actionModal?.type === 'cancel') {
+                    cancelSessionMutation.mutate({ id: actionModal.bookingId, reason: actionReason.trim() });
+                  } else if (actionModal) {
+                    reportIssueMutation.mutate({
+                      id: actionModal.bookingId,
+                      kind: reportKind,
+                      reason: actionReason.trim(),
+                      evidenceReference: evidenceRef,
+                    });
+                  }
+                }}
+                className="flex-1 py-3 rounded-xl bg-[#FF5100] items-center"
+              >
+                <Typography variant="subtitle2" weight="bold" className="text-white">Submit</Typography>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

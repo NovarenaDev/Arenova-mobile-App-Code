@@ -76,6 +76,20 @@ export default function ReviewPlayerScreen() {
         tags: payload.tags
       };
 
+      if (payload.bookingId && !isCoachReview) {
+        try {
+          const v3Res = await api.post(`/v3/bookings/${payload.bookingId}/rating`, {
+            rating: payload.rating,
+            ...(payload.text?.trim() ? { text: payload.text.trim() } : {}),
+          });
+          return v3Res.data;
+        } catch (errV3: any) {
+          if (errV3?.response?.status !== 404) {
+            throw errV3;
+          }
+        }
+      }
+
       try {
         const res = await api.post('/reviews', reviewBody);
         return res.data;

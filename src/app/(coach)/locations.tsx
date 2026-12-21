@@ -116,8 +116,15 @@ export default function LocationsScreen() {
   const { data: locationsResponse, isLoading, refetch, isRefetching } = useQuery({
     queryKey: ['coachLocations'],
     queryFn: async () => {
-      const res = await api.get('/coach-app/locations');
-      return res.data;
+      try {
+        const res = await api.get('/coach-app/locations');
+        return res.data;
+      } catch (err: any) {
+        if (err?.response?.status === 404) {
+          return { data: [] };
+        }
+        throw err;
+      }
     }
   });
 
@@ -125,8 +132,19 @@ export default function LocationsScreen() {
 
   const createMutation = useMutation({
     mutationFn: async (payload: any) => {
-      const res = await api.post('/coach-app/locations', payload);
-      return res.data;
+      try {
+        const res = await api.post('/coach-app/locations', payload);
+        return res.data;
+      } catch (err: any) {
+        if (err?.response?.status === 404 && payload?.latitude && payload?.longitude) {
+          const baseRes = await api.post('/coach-app/v2/base-changes', {
+            lat: Number(payload.latitude),
+            lng: Number(payload.longitude),
+          });
+          return baseRes.data;
+        }
+        throw err;
+      }
     },
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['coachLocations'] });
@@ -311,25 +329,32 @@ export default function LocationsScreen() {
   };
 
   const confirmMapSelection = () => {
-    if (tempMapData) {
+    const picked = tempMapData || (mapInitCoords ? {
+      latitude: mapInitCoords.lat,
+      longitude: mapInitCoords.lng,
+      name: '',
+      city: fallbackCity || '',
+      address: fallbackCity || '',
+    } : null);
+    if (picked) {
       if (isChangingBaseLocation) {
-        const lat = parseFloat(tempMapData.latitude);
-        const lng = parseFloat(tempMapData.longitude);
+        const lat = parseFloat(String(picked.latitude));
+        const lng = parseFloat(String(picked.longitude));
         if (!isNaN(lat) && !isNaN(lng)) {
           requestBaseChangeMutation.mutate({ 
             lat, 
             lng,
-            address: tempMapData.address || tempMapData.name || '',
-            city: tempMapData.city || ''
+            address: picked.address || picked.name || '',
+            city: picked.city || ''
           });
         }
         setIsChangingBaseLocation(false);
       } else {
-        setName(tempMapData.name || '');
-        setCity(tempMapData.city || '');
-        setAddress(tempMapData.address || '');
-        setLatitude(tempMapData.latitude?.toString() || '0');
-        setLongitude(tempMapData.longitude?.toString() || '0');
+        setName(picked.name || '');
+        setCity(picked.city || '');
+        setAddress(picked.address || '');
+        setLatitude(picked.latitude?.toString() || '0');
+        setLongitude(picked.longitude?.toString() || '0');
       }
       setMapModalVisible(false);
       setTempMapData(null);

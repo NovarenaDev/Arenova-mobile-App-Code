@@ -8,6 +8,8 @@ import { safeGoBack } from '@/utils/navigation';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store';
+import * as ImagePicker from 'expo-image-picker';
+import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
 
 interface Transaction {
   id: string;
@@ -44,22 +46,32 @@ export default function WalletScreen() {
   const [accountNumber, setAccountNumber] = useState('');
   const [confirmAccountNumber, setConfirmAccountNumber] = useState('');
   const [ifscCode, setIfscCode] = useState('');
+  const [bankEvidenceRef, setBankEvidenceRef] = useState('');
+  const [bankEvidenceName, setBankEvidenceName] = useState('');
+  const [isUploadingBankProof, setIsUploadingBankProof] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   const { data: summaryResponse, isLoading: isSummaryLoading, refetch: refetchSummary } = useQuery({
     queryKey: ['walletSummary'],
     queryFn: async () => {
-      const [walletRes, earningsRes] = await Promise.allSettled([
+      const [v3WalletRes, walletRes, earningsRes] = await Promise.allSettled([
+        api.get('/coach-app/v3/wallet'),
         api.get('/wallet/summary'),
         api.get('/coach-app/v2/earnings'),
       ]);
+      const v3WalletData = v3WalletRes.status === 'fulfilled' ? (v3WalletRes.value.data?.data || v3WalletRes.value.data) : {};
       const walletData = walletRes.status === 'fulfilled' ? walletRes.value.data : {};
       const earningsData = earningsRes.status === 'fulfilled' ? (earningsRes.value.data?.data || earningsRes.value.data) : {};
+      const v3Available = typeof v3WalletData?.availablePaise === 'number' ? Math.round(v3WalletData.availablePaise / 100) : undefined;
+      const v3Pending = typeof v3WalletData?.pendingPaise === 'number' ? Math.round(v3WalletData.pendingPaise / 100) : undefined;
       return {
         ...walletData,
         data: {
           ...(walletData?.data || walletData?.summary || {}),
           ...(earningsData && typeof earningsData === 'object' ? earningsData : {}),
+          ...(v3WalletData && typeof v3WalletData === 'object' ? v3WalletData : {}),
+          ...(v3Available !== undefined ? { availableBalance: v3Available } : {}),
+          ...(v3Pending !== undefined ? { pendingBalance: v3Pending } : {}),
         }
       };
     }
@@ -79,23 +91,47 @@ export default function WalletScreen() {
     summaryData?.escrowBalance ?? 
     0
   );
+  const disputedBalance = typeof summaryData?.disputedPaise === 'number' ? Math.round(summaryData.disputedPaise / 100) : Number(summaryData?.disputedBalance ?? 0);
+  const reservedBalance = typeof summaryData?.reservedPaise === 'number' ? Math.round(summaryData.reservedPaise / 100) : Number(summaryData?.reservedBalance ?? 0);
+  const paidBalance = typeof summaryData?.paidPaise === 'number' ? Math.round(summaryData.paidPaise / 100) : Number(summaryData?.paidBalance ?? summaryData?.totalWithdrawn ?? 0);
+  const hasV3Wallet = typeof summaryData?.availablePaise === 'number' || typeof summaryData?.pendingPaise === 'number';
   const totalEarnings = Number(
     summaryData?.totalEarnings ?? 
     summaryData?.earnings ?? 
     summaryData?.lifetimeEarnings ?? 
-    (availableBalance + pendingBalance)
+    (availableBalance + pendingBalance + paidBalance)
   );
   const totalWithdrawn = Number(
     summaryData?.totalWithdrawn ?? 
     summaryData?.withdrawn ?? 
-    0
+    paidBalance
   );
-  const minWithdrawal = Number(summaryData?.minWithdrawal ?? summaryData?.minWithdrawalAmount ?? 100);
+  const minWithdrawal = Number(summaryData?.minWithdrawal ?? summaryData?.minWithdrawalAmount ?? (hasV3Wallet ? 1000 : 100));
   const maxWithdrawal = Number(summaryData?.maxWithdrawal ?? summaryData?.maxWithdrawalAmount ?? 50000);
+
+  const { data: bankAccountData, refetch: refetchBankAccount } = useQuery({
+    queryKey: ['coachBankAccountV3'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coach-app/v3/bank-account');
+        return res.data?.data || res.data || null;
+      } catch {
+        return null;
+      }
+    }
+  });
 
   const { data: transactionsResponse, isLoading: isTransactionsLoading, refetch: refetchTransactions } = useQuery({
     queryKey: ['walletTransactions'],
     queryFn: async () => {
+      try {
+        const resV3 = await api.get('/coach-app/v3/wallet/transactions', { params: { limit: 20, offset: 0 } });
+        return resV3.data;
+      } catch (errV3: any) {
+        if (errV3?.response?.status !== 404) {
+          throw errV3;
+        }
+      }
       const res = await api.get('/wallet/transactions');
       return res.data;
     }
@@ -104,6 +140,14 @@ export default function WalletScreen() {
   const { data: withdrawalsResponse, isLoading: isWithdrawalsLoading, refetch: refetchWithdrawals } = useQuery({
     queryKey: ['walletWithdrawals'],
     queryFn: async () => {
+      try {
+        const resV3 = await api.get('/coach-app/v3/withdrawals', { params: { limit: 20, offset: 0 } });
+        return resV3.data;
+      } catch (errV3: any) {
+        if (errV3?.response?.status !== 404) {
+          throw errV3;
+        }
+      }
       const res = await api.get('/wallet/withdrawals');
       return res.data;
     }
@@ -114,21 +158,30 @@ export default function WalletScreen() {
       refetchSummary();
       refetchTransactions();
       refetchWithdrawals();
+      refetchBankAccount();
     });
     return unsubscribe;
-  }, [navigation, refetchSummary, refetchTransactions, refetchWithdrawals]);
+  }, [navigation, refetchSummary, refetchTransactions, refetchWithdrawals, refetchBankAccount]);
 
-  const rawTxList = Array.isArray(transactionsResponse?.data) 
-    ? transactionsResponse.data 
-    : (Array.isArray(transactionsResponse?.transactions) 
-      ? transactionsResponse.transactions 
-      : (Array.isArray(transactionsResponse) ? transactionsResponse : []));
+  const rawTxList = Array.isArray(transactionsResponse?.data?.transactions)
+    ? transactionsResponse.data.transactions
+    : Array.isArray(transactionsResponse?.data)
+      ? transactionsResponse.data
+      : Array.isArray(transactionsResponse?.transactions)
+        ? transactionsResponse.transactions
+        : Array.isArray(transactionsResponse)
+          ? transactionsResponse
+          : [];
 
-  const rawWithdrawalsList = Array.isArray(withdrawalsResponse?.data) 
-    ? withdrawalsResponse.data 
-    : (Array.isArray(withdrawalsResponse?.withdrawals) 
-      ? withdrawalsResponse.withdrawals 
-      : (Array.isArray(withdrawalsResponse) ? withdrawalsResponse : []));
+  const rawWithdrawalsList = Array.isArray(withdrawalsResponse?.data?.withdrawals)
+    ? withdrawalsResponse.data.withdrawals
+    : Array.isArray(withdrawalsResponse?.data)
+      ? withdrawalsResponse.data
+      : Array.isArray(withdrawalsResponse?.withdrawals)
+        ? withdrawalsResponse.withdrawals
+        : Array.isArray(withdrawalsResponse)
+          ? withdrawalsResponse
+          : [];
 
   const formatTxDate = (dateStr: string) => {
     if (!dateStr) return '';
@@ -146,26 +199,33 @@ export default function WalletScreen() {
     else if (tx.title) title = tx.title;
     else if (tx.description) title = tx.description;
 
-    return {
-      id: tx._id || tx.id || Math.random().toString(),
-      type: isCredit ? 'payout' : 'withdrawal',
-      title,
-      subtitle: tx.description || tx.note || (isCredit ? 'Credit added to wallet' : 'Transferred to account'),
-      date: formatTxDate(tx.createdAt || tx.date),
-      amount: Math.abs(tx.amount || 0),
-      status: tx.status || 'completed'
-    };
+      const rawAmt = typeof tx.amountPaise === 'number'
+        ? Math.round(tx.amountPaise / 100)
+        : (typeof tx.directDeltas?.availablePaise === 'number'
+          ? Math.round(tx.directDeltas.availablePaise / 100)
+          : Math.abs(tx.amount || 0));
+
+      return {
+        id: tx._id || tx.id || Math.random().toString(),
+        type: isCredit ? 'payout' : 'withdrawal',
+        title,
+        subtitle: tx.description || tx.note || (isCredit ? 'Credit added to wallet' : 'Transferred to account'),
+        date: formatTxDate(tx.createdAt || tx.date),
+        amount: Math.abs(rawAmt),
+        status: tx.status || 'completed'
+      };
   });
 
   const mappedWithdrawals: Transaction[] = rawWithdrawalsList.map((w: any) => {
+    const amtRs = typeof w.amountPaise === 'number' ? Math.round(w.amountPaise / 100) : Math.abs(w.amount || 0);
     return {
       id: w._id || w.id || Math.random().toString(),
       type: 'withdrawal',
       title: 'Withdrawal Request',
-      subtitle: w.upiId ? `UPI: ${w.upiId}` : (w.bankAccount ? `Bank Account ending in ${w.bankAccount.slice(-4)}` : 'Bank Transfer'),
+      subtitle: w.upiId ? `UPI: ${w.upiId}` : (w.maskedAccount || (w.bankAccount ? `Bank Account ending in ${w.bankAccount.slice(-4)}` : 'Bank Transfer')),
       date: formatTxDate(w.createdAt || w.date),
-      amount: -Math.abs(w.amount || 0),
-      status: w.status || 'pending',
+      amount: -Math.abs(amtRs),
+      status: String(w.status || 'pending').toLowerCase() as any,
       reason: w.reason || w.rejectionReason || w.adminNote
     };
   });
@@ -191,8 +251,75 @@ export default function WalletScreen() {
       ? mappedTx 
       : mappedWithdrawals;
 
+  const handlePickBankProof = async () => {
+    try {
+      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!perm.granted) {
+        Alert.alert('Permission Required', 'Please allow photo library access to upload bank proof.');
+        return;
+      }
+      const picked = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
+        quality: 0.85,
+      });
+      if (picked.canceled || !picked.assets?.[0]) return;
+      const asset = picked.assets[0];
+      setIsUploadingBankProof(true);
+      const formData = new FormData();
+      formData.append('document', {
+        uri: asset.uri,
+        name: asset.fileName || `bank-proof-${Date.now()}.jpg`,
+        type: asset.mimeType || 'image/jpeg',
+      } as any);
+      const uploadRes = await api.post('/upload/document', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      const publicId = uploadRes.data?.data?.publicId || uploadRes.data?.publicId || uploadRes.data?.data?.key || uploadRes.data?.key;
+      if (!publicId) {
+        throw new Error('Document upload did not return a document reference.');
+      }
+      setBankEvidenceRef(String(publicId));
+      setBankEvidenceName(asset.fileName || 'Bank proof uploaded');
+    } catch (err: any) {
+      Alert.alert('Upload Failed', getFriendlyApiErrorMessage(err, 'Unable to upload bank proof document.'));
+    } finally {
+      setIsUploadingBankProof(false);
+    }
+  };
+
+  const submitBankMutation = useMutation({
+    mutationFn: async () => {
+      const res = await api.post('/coach-app/v3/bank-account', {
+        accountHolder: accountName.trim(),
+        accountNumber: accountNumber.trim(),
+        ifsc: ifscCode.trim().toUpperCase(),
+        evidenceReference: bankEvidenceRef.trim(),
+      });
+      return res.data;
+    },
+    onSuccess: () => {
+      refetchBankAccount();
+      Alert.alert('Bank Details Submitted', 'Your bank account details have been submitted for verification.');
+    },
+    onError: (err: any) => {
+      Alert.alert('Bank Verification Notice', getFriendlyApiErrorMessage(err, 'Unable to submit bank details.'));
+    }
+  });
+
   const requestWithdrawalMutation = useMutation({
     mutationFn: async (withdrawAmount: number) => {
+      // Try v3 withdrawal first (amountPaise in ₹1,000 - ₹50,000 range)
+      try {
+        const resV3 = await api.post('/coach-app/v3/withdrawals', {
+          amountPaise: Math.round(withdrawAmount * 100),
+        });
+        return resV3.data;
+      } catch (errV3: any) {
+        if (errV3?.response?.status !== 404) {
+          throw errV3;
+        }
+      }
+
       try {
         const payload: any = { amount: withdrawAmount };
         if (withdrawTab === 'upi' && upiId.trim()) {
@@ -321,7 +448,7 @@ export default function WalletScreen() {
                 </View>
               </View>
 
-              <View className="flex-row justify-between gap-3">
+              <View className="flex-row justify-between gap-3 mb-3">
                 <View className="flex-1 bg-amber-50 border border-amber-100 p-3.5 rounded-xl">
                   <Typography variant="caption" color="secondary" weight="semibold" className="mb-0.5 text-amber-800 text-[10px]">Pending Balance (Held)</Typography>
                   <Typography variant="subtitle1" className="text-amber-900 font-bold">₹{pendingBalance}</Typography>
@@ -331,7 +458,40 @@ export default function WalletScreen() {
                   <Typography variant="subtitle1" className="text-blue-900 font-bold">₹{totalEarnings}</Typography>
                 </View>
               </View>
+
+              <View className="flex-row justify-between gap-2">
+                <View className="flex-1 bg-red-50 border border-red-100 p-2.5 rounded-xl">
+                  <Typography variant="caption" className="text-red-700 text-[10px]">Disputed</Typography>
+                  <Typography variant="subtitle2" className="text-red-900 font-bold">₹{disputedBalance}</Typography>
+                </View>
+                <View className="flex-1 bg-purple-50 border border-purple-100 p-2.5 rounded-xl">
+                  <Typography variant="caption" className="text-purple-700 text-[10px]">Reserved</Typography>
+                  <Typography variant="subtitle2" className="text-purple-900 font-bold">₹{reservedBalance}</Typography>
+                </View>
+                <View className="flex-1 bg-gray-50 border border-gray-200 p-2.5 rounded-xl">
+                  <Typography variant="caption" className="text-gray-600 text-[10px]">Paid Out</Typography>
+                  <Typography variant="subtitle2" className="text-gray-900 font-bold">₹{paidBalance}</Typography>
+                </View>
+              </View>
             </View>
+
+            {bankAccountData && (
+              <View className="bg-white rounded-3xl p-4 mb-5 shadow-sm border border-gray-100 flex-row items-center justify-between">
+                <View className="flex-1 pr-3">
+                  <Typography variant="subtitle2" weight="bold" className="text-[#0F2C59]">
+                    Bank Account {bankAccountData.maskedAccountNumber || bankAccountData.maskedDestination || ''}
+                  </Typography>
+                  <Typography variant="caption" color="muted">
+                    {bankAccountData.accountHolder || ''} {bankAccountData.ifsc ? `• ${bankAccountData.ifsc}` : ''}
+                  </Typography>
+                </View>
+                <View className={`px-2.5 py-1 rounded-full ${String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'bg-emerald-100' : 'bg-amber-100'}`}>
+                  <Typography variant="caption" weight="bold" className={String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'text-emerald-800 text-[10px]' : 'text-amber-800 text-[10px]'}>
+                    {String(bankAccountData.status || 'PENDING').toUpperCase()}
+                  </Typography>
+                </View>
+              </View>
+            )}
 
             <Typography variant="h3" color="secondary" weight="bold" className="mb-4">
               Request Payout
@@ -446,6 +606,30 @@ export default function WalletScreen() {
                       autoCapitalize="characters"
                     />
                   </View>
+                  <View>
+                    <Typography variant="caption" color="secondary" weight="bold" className="mb-1 ml-1">Bank Proof Document (Cancelled Cheque / Passbook)</Typography>
+                    <TouchableOpacity
+                      disabled={isUploadingBankProof}
+                      onPress={handlePickBankProof}
+                      className="border border-dashed border-gray-300 rounded-xl py-3 px-4 flex-row items-center justify-between bg-gray-50"
+                    >
+                      <Typography variant="caption" className="text-gray-700 flex-1">
+                        {isUploadingBankProof ? 'Uploading...' : (bankEvidenceName || 'Upload bank proof image')}
+                      </Typography>
+                      <Ionicons name="cloud-upload-outline" size={18} color="#FF5100" />
+                    </TouchableOpacity>
+                  </View>
+                  {accountName.trim() && accountNumber.trim() && accountNumber === confirmAccountNumber && ifscCode.trim() && bankEvidenceRef ? (
+                    <TouchableOpacity
+                      disabled={submitBankMutation.isPending}
+                      onPress={() => submitBankMutation.mutate()}
+                      className="py-2.5 rounded-xl bg-[#0F2C59] items-center"
+                    >
+                      <Typography variant="subtitle2" weight="bold" className="text-white text-xs">
+                        {submitBankMutation.isPending ? 'Saving Bank Details...' : 'Save & Verify Bank Account'}
+                      </Typography>
+                    </TouchableOpacity>
+                  ) : null}
                 </View>
               )}
 

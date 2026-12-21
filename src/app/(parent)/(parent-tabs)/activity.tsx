@@ -72,8 +72,38 @@ export default function BookingsScreen() {
   } = useQuery({
     queryKey: ['parentBookings'],
     queryFn: async () => {
-      const res = await api.get('/bookings/my');
-      return res.data;
+      const merged: any[] = [];
+      const seen = new Set<string>();
+      const pushList = (list: any[]) => {
+        if (!Array.isArray(list)) return;
+        for (const item of list) {
+          const bid = String(item?._id || item?.id || '');
+          if (bid && !seen.has(bid)) {
+            seen.add(bid);
+            merged.push(item);
+          }
+        }
+      };
+
+      const [v3Up, v3Hist, legacyRes] = await Promise.allSettled([
+        api.get('/v3/bookings', { params: { scope: 'UPCOMING', limit: 20, offset: 0 } }),
+        api.get('/v3/bookings', { params: { scope: 'HISTORY', limit: 20, offset: 0 } }),
+        api.get('/bookings/my').catch(() => null),
+      ]);
+
+      if (v3Up.status === 'fulfilled') {
+        const list = v3Up.value.data?.data?.bookings || v3Up.value.data?.bookings || v3Up.value.data?.data || [];
+        pushList(list);
+      }
+      if (v3Hist.status === 'fulfilled') {
+        const list = v3Hist.value.data?.data?.bookings || v3Hist.value.data?.bookings || v3Hist.value.data?.data || [];
+        pushList(list);
+      }
+      if (legacyRes.status === 'fulfilled' && legacyRes.value?.data) {
+        const list = legacyRes.value.data?.data || legacyRes.value.data?.bookings || legacyRes.value.data || [];
+        pushList(list);
+      }
+      return { success: true, data: merged };
     }
   });
 

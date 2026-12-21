@@ -96,27 +96,39 @@ export function SessionOtpVerificationModal({ visible, onClose, session, onSucce
         return;
       }
 
-      // 1. Try standard attendance start with OTP + live GPS
+      // 1. Try v3 Direct Coaching attendance start first, then v2 / legacy on 404
       try {
-        await api.post(`/coach-app/v2/sessions/${sessionId}/start`, {
-          bookingId: session?.bookingId || sessionId,
+        await api.post(`/coach-app/v3/sessions/${sessionId}/start`, {
           code: trimmedOtp,
           lat: coords.latitude,
           lng: coords.longitude,
         });
-      } catch (errV2: any) {
-        if (errV2?.response?.status === 404) {
+      } catch (errV3: any) {
+        if (errV3?.response?.status === 404) {
           try {
-            await api.put(`/coach-app/sessions/${sessionId}/attendance`, { otp: trimmedOtp });
-          } catch (errAtt: any) {
-            if (errAtt?.response?.status === 404) {
-              await api.put(`/coach-app/sessions/${sessionId}/start`, { otp: trimmedOtp });
+            await api.post(`/coach-app/v2/sessions/${sessionId}/start`, {
+              bookingId: session?.bookingId || sessionId,
+              code: trimmedOtp,
+              lat: coords.latitude,
+              lng: coords.longitude,
+            });
+          } catch (errV2: any) {
+            if (errV2?.response?.status === 404) {
+              try {
+                await api.put(`/coach-app/sessions/${sessionId}/attendance`, { otp: trimmedOtp });
+              } catch (errAtt: any) {
+                if (errAtt?.response?.status === 404) {
+                  await api.put(`/coach-app/sessions/${sessionId}/start`, { otp: trimmedOtp });
+                } else {
+                  throw errAtt;
+                }
+              }
             } else {
-              throw errAtt;
+              throw errV2;
             }
           }
         } else {
-          throw errV2;
+          throw errV3;
         }
       }
 

@@ -8,6 +8,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Image, ScrollView, Share, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { loadCustomerCommunities, CustomerCommunity } from '@/utils/customerCommunities';
 
 interface CoachProfile {
   _id: string;
@@ -98,9 +99,20 @@ export default function PublicCoachProfileScreen() {
   }, [user, router]);
 
   const { data: coachResponse, isLoading } = useQuery({
-    queryKey: ['coachProfile', targetCoachId],
+    queryKey: ['coachProfile', targetCoachId, coords?.lat, coords?.lng, selectedSport],
     queryFn: async () => {
       if (!targetCoachId) return null;
+      try {
+        const resV3 = await api.get(`/v3/coaches/${targetCoachId}`, {
+          params: {
+            ...(coords ? { lat: coords.lat, lng: coords.lng } : {}),
+            ...(selectedSport ? { sport: selectedSport } : {}),
+          },
+        });
+        if (resV3.data?.data || resV3.data) {
+          return resV3.data;
+        }
+      } catch (_) {}
       const res = await api.get(`/coaches/${targetCoachId}`);
       return res.data;
     },
@@ -130,74 +142,14 @@ export default function PublicCoachProfileScreen() {
     return coach?.sport || p.sport || '';
   })();
 
-  const { data: realVenuesData = [] } = useQuery({
-    queryKey: ['coachProfileVenues', targetCoachId, derivedSport, coords?.lat, coords?.lng],
-    queryFn: async () => {
-      if (coords && targetCoachId) {
-        try {
-          const res = await api.get(`/v2/coaches/${targetCoachId}/venues`, {
-            params: {
-              lat: coords.lat,
-              lng: coords.lng,
-              ...(derivedSport ? { sport: derivedSport } : {}),
-              offset: 0,
-              limit: 20,
-            }
-          });
-          const list = res.data?.data?.venues || res.data?.data || [];
-          if (Array.isArray(list) && list.length > 0) return list;
-        } catch (_) { }
-      }
-      if (coords && derivedSport) {
-        try {
-          const res = await api.get('/v2/venues', {
-            params: { sport: derivedSport, type: 'COMMUNITIES', lat: coords.lat, lng: coords.lng }
-          });
-          const list = res.data?.data?.venues || res.data?.data || res.data || [];
-          if (Array.isArray(list) && list.length > 0) return list;
-        } catch (_) { }
-      }
-      try {
-        const res = await api.get('/venues');
-        const list = res.data?.data?.venues || res.data?.data || res.data || [];
-        return Array.isArray(list) ? list : [];
-      } catch {
-        return [];
-      }
-    },
-    enabled: !!coach,
+  const { data: savedCommunities = [] } = useQuery<CustomerCommunity[]>({
+    queryKey: ['coachProfileSavedCommunities', user?.id],
+    queryFn: () => loadCustomerCommunities(user?.id || 'guest'),
+    enabled: !!user,
   });
 
-  const venuesList: any[] = useMemo(() => {
-    if (!coach) return [];
-    const coachVenues = Array.isArray(coach.venues) && coach.venues.length > 0
-      ? coach.venues
-      : (Array.isArray(coach.locations) && coach.locations.length > 0 ? coach.locations : []);
-    const apiVenues = Array.isArray(realVenuesData) ? realVenuesData : [];
-    const combined = [...coachVenues, ...apiVenues];
-    const seen = new Set<string>();
-    return combined.filter((v: any) => {
-      const key = String(v._id || v.id || v.name || '').toLowerCase();
-      if (!key || seen.has(key)) return false;
-      seen.add(key);
-      return true;
-    });
-  }, [coach, realVenuesData]);
-
-  useEffect(() => {
-    if (!selectedVenueId && venuesList.length > 0) {
-      const firstId = String(venuesList[0]._id || venuesList[0].id || venuesList[0].name || '0');
-      setSelectedVenueId(firstId);
-    }
-  }, [venuesList, selectedVenueId]);
-
-  const selectedVenue = useMemo(() => {
-    if (venuesList.length === 0) return null;
-    return (
-      venuesList.find((v: any, i: number) => String(v._id || v.id || v.name || i) === selectedVenueId) ||
-      venuesList[0]
-    );
-  }, [venuesList, selectedVenueId]);
+  const venuesList: any[] = savedCommunities;
+  const selectedVenue = venuesList[0] || null;
 
   if (isLoading) {
     return (
@@ -275,20 +227,12 @@ export default function PublicCoachProfileScreen() {
   const ageGroups: string[] = Array.isArray(coach.ageGroups || prof.ageGroups) ? (coach.ageGroups || prof.ageGroups).filter(Boolean) : [];
   const languages: string[] = Array.isArray(coach.languages || prof.languages) ? (coach.languages || prof.languages).filter(Boolean) : [];
 
-  const navigateToSelectDate = (venueOverride?: any) => {
-    const v = venueOverride || selectedVenue;
-    const vId = v ? String(v._id || v.id || '') : '';
-    const vName = v ? (v.name || v.venueName || '') : '';
-    const vCity = v ? (v.city || v.address || '') : (city !== 'Location not specified' ? city : '');
+  const navigateToSelectDate = (_venueOverride?: any) => {
     router.push({
       pathname: '/select-date',
       params: {
         coachId: targetCoachId,
         sport: coachSport,
-        venueId: vId,
-        venueName: vName,
-        venueCity: vCity,
-        venueAddress: v?.address || vCity,
         lat: coords ? String(coords.lat) : undefined,
         lng: coords ? String(coords.lng) : undefined,
       }
@@ -301,6 +245,7 @@ export default function PublicCoachProfileScreen() {
     return String(a.sport).toLowerCase() === String(coachSport).toLowerCase();
   });
   const individualPrice = Number(
+    (typeof (coach as any).pricePaise === 'number' ? Math.round((coach as any).pricePaise / 100) : undefined) ??
     coach.individualPrice ?? coach.pricePerSession ?? coach.fee ?? coach.requestedIndividualPrice ??
     prof.individualPrice ?? prof.pricePerSession ?? prof.fee ?? prof.requestedIndividualPrice ?? 0
   );
@@ -731,13 +676,13 @@ export default function PublicCoachProfileScreen() {
           )}
         </View>
 
-        {/* Coaching Venues Card */}
+        {/* Community Venue Card (Customer-Created Communities; Outside Venue Coming Soon) */}
         <View className="bg-white rounded-2xl p-4 mb-4 shadow-sm border border-gray-100">
           <View className="flex-row items-center justify-between mb-3">
             <View className="flex-row items-center">
-              <Ionicons name="location-outline" size={18} color="#FF5100" />
+              <Ionicons name="business-outline" size={18} color="#FF5100" />
               <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[15px] ml-1.5">
-                Coaching Venues
+                Community Venue
               </Typography>
             </View>
             <TouchableOpacity
@@ -745,64 +690,62 @@ export default function PublicCoachProfileScreen() {
               className="flex-row items-center"
             >
               <Typography variant="caption" weight="bold" className="font-outfit-bold text-[12px] mr-0.5" style={{ color: '#FF5100' }}>
-                Book Slot
+                Select Slot & Community
               </Typography>
               <Ionicons name="chevron-forward" size={14} color="#FF5100" />
             </TouchableOpacity>
           </View>
 
-          {venuesList.length === 0 ? (
-            <View className="bg-[#FFF8F4] rounded-xl p-3.5 border border-orange-100">
-              <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-[12px]">
-                No venues loaded yet. Tap "Book a Session" to select a verified venue for your session.
+          <View className="flex-row gap-2 mb-3">
+            <View className="flex-1 py-2 px-3 rounded-xl bg-[#FFF8F4] border border-[#FF5100] flex-row items-center justify-center">
+              <Ionicons name="checkmark-circle" size={14} color="#FF5100" />
+              <Typography variant="caption" weight="bold" className="font-outfit-bold text-[11px] ml-1.5" style={{ color: '#FF5100' }}>
+                Community Venue
               </Typography>
             </View>
+            <View className="flex-1 py-2 px-3 rounded-xl bg-gray-100 border border-gray-200 flex-row items-center justify-center opacity-70">
+              <Typography variant="caption" color="muted" weight="semibold" className="font-outfit-semibold text-[11px]">
+                Outside Venue
+              </Typography>
+              <View className="bg-gray-200 px-1.5 py-0.5 rounded ml-1.5">
+                <Typography variant="caption" className="text-gray-600 font-outfit-bold text-[8px]">
+                  Coming Soon
+                </Typography>
+              </View>
+            </View>
+          </View>
+
+          {savedCommunities.length === 0 ? (
+            <TouchableOpacity
+              onPress={() => navigateToSelectDate()}
+              className="bg-[#FFF8F4] rounded-xl p-3.5 border border-orange-100"
+            >
+              <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-[12px]">
+                No saved communities yet. Tap "Book a Session" to add your apartment, gated community, or society location.
+              </Typography>
+            </TouchableOpacity>
           ) : (
-            venuesList.slice(0, 5).map((v: any, idx: number) => {
-              const vKey = String(v._id || v.id || v.name || idx);
-              const vName = v.name || v.venueName || 'Coaching Venue';
-              const vCity = v.address || v.city || city;
-              const vImg = v.imageUrl || v.image || 'https://images.unsplash.com/photo-1517649763962-0c623266010b?w=400&auto=format&fit=crop&q=80';
-              const isSelected = selectedVenueId === vKey;
-              return (
-                <TouchableOpacity
-                  key={vKey}
-                  onPress={() => {
-                    setSelectedVenueId(vKey);
-                    navigateToSelectDate(v);
-                  }}
-                  activeOpacity={0.85}
-                  className={`flex-row items-center rounded-xl p-2.5 border ${isSelected ? 'bg-[#FFF8F4] border-[#FF5100]' : 'bg-[#F8FAFC] border-gray-100'
-                    } ${idx > 0 ? 'mt-2' : ''}`}
-                >
-                  <Image
-                    source={{ uri: vImg }}
-                    className="w-24 h-16 rounded-xl mr-3 bg-[#0B1E3D]"
-                    resizeMode="cover"
-                  />
-                  <View className="flex-1">
-                    <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px]" numberOfLines={1}>
-                      {vName}
-                    </Typography>
-                    <View className="flex-row items-center mt-0.5">
-                      <Ionicons name="location-sharp" size={12} color="#FF5100" />
-                      <Typography variant="caption" color="muted" className="font-outfit text-[11px] ml-1" numberOfLines={1}>
-                        {vCity}{typeof v.distanceKm === 'number' ? ` (~${v.distanceKm.toFixed(1)} km)` : ''}
-                      </Typography>
-                    </View>
-                    {v.verified !== false && (
-                      <View className="flex-row items-center bg-emerald-100 px-2 py-0.5 rounded-full self-start mt-1.5">
-                        <Ionicons name="shield-checkmark" size={10} color="#059669" />
-                        <Typography variant="caption" className="text-emerald-800 font-outfit-bold text-[10px] ml-1">
-                          Verified Venue
-                        </Typography>
-                      </View>
-                    )}
-                  </View>
-                  <Ionicons name={isSelected ? 'checkmark-circle' : 'chevron-forward'} size={18} color={isSelected ? '#FF5100' : '#0F2C59'} />
-                </TouchableOpacity>
-              );
-            })
+            savedCommunities.slice(0, 4).map((comm, idx) => (
+              <TouchableOpacity
+                key={comm.id}
+                onPress={() => navigateToSelectDate()}
+                activeOpacity={0.85}
+                className={`flex-row items-center rounded-xl p-3 border border-gray-100 bg-[#F8FAFC] ${idx > 0 ? 'mt-2' : ''}`}
+              >
+                <View className="w-10 h-10 rounded-xl bg-[#FFF0E6] items-center justify-center mr-3">
+                  <Ionicons name="location" size={18} color="#FF5100" />
+                </View>
+                <View className="flex-1">
+                  <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px]" numberOfLines={1}>
+                    {comm.name}{comm.blockTower ? ` · ${comm.blockTower}` : ''}
+                  </Typography>
+                  <Typography variant="caption" color="muted" className="font-outfit text-[11px]" numberOfLines={1}>
+                    {comm.address}, {comm.city}
+                  </Typography>
+                </View>
+                <Ionicons name="chevron-forward" size={16} color="#0F2C59" />
+              </TouchableOpacity>
+            ))
           )}
         </View>
 

@@ -109,6 +109,26 @@ export default function FindCoachScreen() {
     queryFn: async () => {
       if (coords) {
         try {
+          const v3Params: any = {
+            lat: coords.lat,
+            lng: coords.lng,
+            offset: 0,
+            limit: 20,
+          };
+          if (activeFilter !== 'All') {
+            v3Params.sport = activeFilter;
+          }
+          const v3Res = await api.get('/v3/coaches', { params: v3Params });
+          const v3List = v3Res.data?.data?.coaches;
+          if (Array.isArray(v3List)) {
+            return { data: v3List };
+          }
+        } catch (errV3: any) {
+          if (errV3?.response?.status && errV3.response.status !== 404) {
+            // Fall through to legacy/v2 only on 404 or empty
+          }
+        }
+        try {
           const v2Params: any = {
             lat: coords.lat,
             lng: coords.lng,
@@ -266,6 +286,7 @@ export default function FindCoachScreen() {
               : (rawAddr?.city || rawAddr?.name || '');
             const city = coach.city || prof.city || parsedCity || '';
             const price = Number(
+              (typeof coach.pricePaise === 'number' ? Math.round(coach.pricePaise / 100) : undefined) ??
               coach.individualPrice ?? coach.pricePerSession ?? coach.fee ?? coach.requestedIndividualPrice ??
               prof.individualPrice ?? prof.pricePerSession ?? prof.fee ?? prof.requestedIndividualPrice ?? 0
             );

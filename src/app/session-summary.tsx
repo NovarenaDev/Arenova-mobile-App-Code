@@ -81,6 +81,26 @@ export default function SessionSummaryScreen() {
   const handleDownloadInvoice = async (explicitInvoiceId?: string) => {
     setIsDownloadingInvoice(true);
     try {
+      if (id) {
+        try {
+          const v3InvStatus = await api.get(`/v3/bookings/${id}/invoice`);
+          const v3StatusData = v3InvStatus.data?.data || v3InvStatus.data;
+          if (v3StatusData?.status === 'PREPARING') {
+            Alert.alert('Preparing Invoice', 'Your invoice is being prepared and will be ready shortly.');
+            setIsDownloadingInvoice(false);
+            return;
+          }
+          if (v3StatusData?.status === 'DOCUMENT_READY' || v3StatusData?.downloadReady) {
+            const v3Dl = await api.get(`/v3/bookings/${id}/invoice/download`);
+            const v3Url = v3Dl.data?.data?.downloadUrl || v3Dl.data?.downloadUrl || v3Dl.data?.data?.url;
+            if (v3Url) {
+              await Linking.openURL(v3Url);
+              setIsDownloadingInvoice(false);
+              return;
+            }
+          }
+        } catch (_) {}
+      }
       let invoiceId = explicitInvoiceId || existingBooking?.invoiceId || existingBooking?.invoice?._id || existingBooking?.invoice?.id;
       let matchedInvoice: any = null;
 
@@ -244,6 +264,10 @@ export default function SessionSummaryScreen() {
     queryKey: ['bookingSessionCode', id],
     queryFn: async () => {
       try {
+        const resV3 = await api.get(`/v3/bookings/${id}/session-code`);
+        if (resV3.data?.data || resV3.data?.code) return resV3.data?.data || resV3.data;
+      } catch (_) {}
+      try {
         const res = await api.get(`/v2/bookings/${id}/session-code`);
         return res.data?.data || res.data;
       } catch {
@@ -324,6 +348,15 @@ export default function SessionSummaryScreen() {
     queryKey: ['bookingRefundStatus', id, existingBooking?.refundRequestId],
     queryFn: async () => {
       try {
+        try {
+          const v3Res = await api.get(`/v3/bookings/${id}/refund`);
+          const v3Data = v3Res.data?.data || v3Res.data;
+          if (v3Data && typeof v3Data === 'object') return v3Data;
+        } catch (errV3: any) {
+          if (errV3?.response?.status && errV3.response.status !== 404) {
+            // ignore non-404 and fall through if no refund yet
+          }
+        }
         if (existingBooking?.refundRequestId) {
           try {
             const v2Res = await api.get(`/v2/refunds/${existingBooking.refundRequestId}`);
@@ -350,8 +383,18 @@ export default function SessionSummaryScreen() {
 
   const swapDecisionMutation = useMutation({
     mutationFn: async ({ swapCaseId, decision }: { swapCaseId: string; decision: 'ACCEPT' | 'DECLINE' }) => {
-      const res = await api.post(`/v2/bookings/${id}/swap/decision`, { swapCaseId, decision });
-      return res.data;
+      try {
+        const resV3 = await api.post(`/v3/bookings/${id}/replacement`, {
+          accept: decision === 'ACCEPT',
+        });
+        return resV3.data;
+      } catch (errV3: any) {
+        if (errV3?.response?.status === 404) {
+          const res = await api.post(`/v2/bookings/${id}/swap/decision`, { swapCaseId, decision });
+          return res.data;
+        }
+        throw errV3;
+      }
     },
     onSuccess: (_, vars) => {
       refetchSwapOffer();
@@ -421,6 +464,18 @@ export default function SessionSummaryScreen() {
   const disputeMutation = useMutation({
     mutationFn: async ({ type, reason }: { type: string; reason: string }) => {
       try {
+        const mappedKind = type === 'COACH_NO_SHOW' ? 'COACH_NO_SHOW' : 'DISPUTE';
+        const resV3 = await api.post(`/v3/bookings/${id}/review-case`, {
+          kind: mappedKind,
+          reason,
+        });
+        return resV3.data;
+      } catch (errV3: any) {
+        if (errV3?.response?.status !== 404) {
+          throw errV3;
+        }
+      }
+      try {
         const resV2 = await api.post(`/v2/bookings/${id}/dispute`, { reason, type });
         return resV2.data;
       } catch (errV2: any) {
@@ -447,6 +502,14 @@ export default function SessionSummaryScreen() {
 
   const cancelUnpaidBookingMutation = useMutation({
     mutationFn: async (cancellationNote: string) => {
+      try {
+        const resV3 = await api.post(`/v3/bookings/${id}/cancel`, { reason: cancellationNote });
+        return resV3.data;
+      } catch (errV3: any) {
+        if (errV3?.response?.status !== 404) {
+          throw errV3;
+        }
+      }
       try {
         const resV2 = await api.post(`/v2/bookings/${id}/cancel`, { reason: cancellationNote });
         return resV2.data;

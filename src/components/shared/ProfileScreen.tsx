@@ -194,37 +194,45 @@ export default function ProfileScreen() {
       ? rawSports.split(',').map((s: string) => s.trim()).filter(Boolean)
       : [];
 
-  useEffect(() => {
-    let mounted = true;
-    (async () => {
-      try {
-        const { status } = await Location.getForegroundPermissionsAsync();
-        if (status !== 'granted' || !mounted) return;
-        const pos =
-          (await Location.getLastKnownPositionAsync().catch(() => null)) ||
-          (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null));
-        if (!mounted || !pos?.coords) return;
-        const rev = await Location.reverseGeocodeAsync({
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-        }).catch(() => []);
-        if (mounted && rev?.[0]) {
-          const area = (rev[0].district || rev[0].subregion || '').trim();
-          const cityVal = (rev[0].city || rev[0].region || '').trim();
-          const label = area && cityVal && area.toLowerCase() !== cityVal.toLowerCase() ? `${area}, ${cityVal}` : (cityVal || area);
-          if (label) {
-            setLiveLocationLabel(label);
-            setLocation((prev) => prev || label);
-          }
+  const refreshLiveLocation = async (promptIfDenied = false) => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        if (promptIfDenied) {
+          Alert.alert(
+            'Location Permission Needed',
+            'Please allow location access to detect your current city/area automatically.'
+          );
         }
-      } catch (_) {}
-    })();
-    return () => { mounted = false; };
+        return;
+      }
+      const pos =
+        (await Location.getLastKnownPositionAsync().catch(() => null)) ||
+        (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null));
+      if (!pos?.coords) return;
+      const rev = await Location.reverseGeocodeAsync({
+        latitude: pos.coords.latitude,
+        longitude: pos.coords.longitude,
+      }).catch(() => []);
+      if (rev?.[0]) {
+        const area = (rev[0].district || rev[0].subregion || '').trim();
+        const cityVal = (rev[0].city || rev[0].region || '').trim();
+        const label = area && cityVal && area.toLowerCase() !== cityVal.toLowerCase() ? `${area}, ${cityVal}` : (cityVal || area);
+        if (label) {
+          setLiveLocationLabel(label);
+          setLocation((prev) => prev || label);
+        }
+      }
+    } catch (_) {}
+  };
+
+  useEffect(() => {
+    refreshLiveLocation(false);
   }, []);
 
   const rawLoc = user?.role === 'coach' 
     ? (profile?.profile?.address?.city || profile?.profile?.address || user?.location || liveLocationLabel) 
-    : (userProfile?.address || userProfile?.location || userProfile?.city || user?.location || liveLocationLabel);
+    : (liveLocationLabel || userProfile?.address || userProfile?.location || userProfile?.city || user?.location);
 
   const displayProfile = {
     name: sanitizeString(
@@ -893,6 +901,14 @@ export default function ProfileScreen() {
                           {resolveLocationStr(displayProfile.location)}
                         </Typography>
                       </View>
+                      <TouchableOpacity
+                        onPress={() => refreshLiveLocation(true)}
+                        className="px-2.5 py-1 rounded-full bg-orange-50 border border-orange-200"
+                      >
+                        <Typography variant="caption" weight="bold" className="text-[10px] text-[#FF5100]">
+                          Use GPS
+                        </Typography>
+                      </TouchableOpacity>
                     </View>
                   )}
 

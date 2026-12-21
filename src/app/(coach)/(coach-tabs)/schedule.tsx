@@ -8,6 +8,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore } from '@/store';
 import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
+import * as Location from 'expo-location';
 
 interface Slot {
   id: string;
@@ -76,8 +77,13 @@ export default function ScheduleScreen() {
   const { data: locationsResponse } = useQuery({
     queryKey: ['coachLocations'],
     queryFn: async () => {
-      const res = await api.get('/coach-app/locations');
-      return res.data?.data || res.data || [];
+      try {
+        const res = await api.get('/coach-app/v2/base');
+        const base = res.data?.data || res.data || null;
+        return base ? [base] : [];
+      } catch {
+        return [];
+      }
     }
   });
 
@@ -85,10 +91,15 @@ export default function ScheduleScreen() {
     queryKey: ['coachRollingAvailability'],
     queryFn: async () => {
       try {
-        const res = await api.get('/coach-app/v2/availability');
-        return res.data?.data || res.data || {};
+        const resV3 = await api.get('/coach-app/v3/availability');
+        return resV3.data?.data || resV3.data || {};
       } catch {
-        return {};
+        try {
+          const res = await api.get('/coach-app/v2/availability');
+          return res.data?.data || res.data || {};
+        } catch {
+          return {};
+        }
       }
     }
   });
@@ -217,7 +228,23 @@ export default function ScheduleScreen() {
     }
     setTogglingDate(day.iso);
     try {
-      await api.put(`/coach-app/v2/availability/${day.iso}`, { available: !day.available });
+      const nextAvailable = !day.available;
+      const dayAny = day as any;
+      try {
+        await api.put(`/coach-app/v3/availability/${day.iso}`, {
+          available: nextAvailable,
+          expectedRevision: typeof dayAny.revision === 'number' ? dayAny.revision : 0,
+          ranges: nextAvailable
+            ? (Array.isArray(dayAny.ranges) && dayAny.ranges.length > 0 ? dayAny.ranges : [{ startTime: '06:00', endTime: '21:00' }])
+            : [],
+        });
+      } catch (errV3: any) {
+        if (errV3?.response?.status === 404) {
+          await api.put(`/coach-app/v2/availability/${day.iso}`, { available: nextAvailable });
+        } else {
+          throw errV3;
+        }
+      }
       await refetchAvailability();
     } catch (err: any) {
       const msg = getFriendlyApiErrorMessage(err, 'Unable to update availability for this date.');
@@ -497,9 +524,6 @@ export default function ScheduleScreen() {
 
   const getMarkedDates = () => {
     let marked: any = {};
-    availableCalendarDates.forEach((iso) => {
-      marked[iso] = { color: '#DCFCE7', textColor: '#166534' };
-    });
     if (startDate) {
       marked[startDate] = { startingDay: true, color: '#F58220', textColor: 'white' };
     }
@@ -580,159 +604,136 @@ export default function ScheduleScreen() {
       startTime: any;
       endTime: any;
     }) => {
-      let locationId = '';
-      const existingLocs = extractLocationsArray(locationsResponse);
-      const locName = String(payload.locationName || '').trim();
-      const matchingLoc = existingLocs.find((l: any) => 
-        String(l?.name || '').toLowerCase() === locName.toLowerCase()
-      );
-
-      if (matchingLoc) {
-        locationId = matchingLoc._id || matchingLoc.id;
-        const nextCity = String(payload.locationCity || '').trim();
-        const nextAddr = String(payload.locationAddress || '').trim();
-        if (
-          locationId &&
-          ((nextCity && nextCity !== String(matchingLoc.city || '').trim()) ||
-            (nextAddr && nextAddr !== String(matchingLoc.address || '').trim()))
-        ) {
-          await api.put(`/coach-app/locations/${locationId}`, {
-            name: locName || matchingLoc.name || 'Sports Facility',
-            city: nextCity || matchingLoc.city || 'City',
-            address: nextAddr || matchingLoc.address || 'Address',
-          }).catch(() => {});
-        }
-      } else {
-        const locResponse = await api.post('/coach-app/locations', {
-          name: locName || "Sports Facility",
-          city: String(payload.locationCity || "City").trim(),
-          address: String(payload.locationAddress || "Address").trim(),
-          latitude: 17.385,
-          longitude: 78.4867
-        });
-        locationId = locResponse.data?.data?._id || locResponse.data?.data?.id || locResponse.data?._id || locResponse.data?.id;
-      }
-
-      if (!locationId) {
-        throw new Error('Could not resolve location reference.');
-      }
-
       const sport = cleanSport(payload.sport) || coachRegisteredSports[0] || 'Tennis';
       const cap = parseInt(payload.capacity, 10) || 1;
       const parsedPrice = payload.price && !isNaN(Number(payload.price)) ? Number(payload.price) : undefined;
       const isSingleSlot = !payload.endDate || payload.startDate === payload.endDate;
+      const start24 = formatTime24(payload.startTime);
+      const end24 = formatTime24(payload.endTime);
 
-      if (payload.editingId) {
-        const updateBody: any = {
-          locationId,
-          title: String(payload.title || `${sport} Coaching`).trim(),
-          startTime: formatTime24(payload.startTime),
-          endTime: formatTime24(payload.endTime),
-          capacity: cap,
-          sport,
-        };
-        if (isSingleSlot) {
-          updateBody.date = payload.startDate;
-        } else {
-          updateBody.startDate = payload.startDate;
-          updateBody.endDate = payload.endDate;
+      // Use the v3 Direct Coaching availability endpoint for both new slots and editing v3avail slots
+      // (uses the Coach's approved Base Location automatically without legacy /coach-app/locations).
+      const isEditingV3 = Boolean(payload.editingId && String(payload.editingId).startsWith('v3avail:'));
+      if (!payload.editingId || isEditingV3) {
+        const datesToUpdate: string[] = [];
+        const startDt = new Date(`${payload.startDate}T00:00:00`);
+        const endDt = new Date(`${(payload.endDate || payload.startDate)}T00:00:00`);
+        if (!isNaN(startDt.getTime()) && !isNaN(endDt.getTime()) && endDt >= startDt) {
+          const cur = new Date(startDt);
+          while (cur <= endDt && datesToUpdate.length < 31) {
+            const y = cur.getFullYear();
+            const m = String(cur.getMonth() + 1).padStart(2, '0');
+            const d = String(cur.getDate()).padStart(2, '0');
+            datesToUpdate.push(`${y}-${m}-${d}`);
+            cur.setDate(cur.getDate() + 1);
+          }
+        } else if (payload.startDate) {
+          datesToUpdate.push(payload.startDate);
         }
-        if (parsedPrice !== undefined) {
-          updateBody.price = parsedPrice;
-          updateBody.pricePerPerson = parsedPrice;
+
+        let freshAvail: any = availabilityData;
+        try {
+          const freshRes = await api.get('/coach-app/v3/availability');
+          freshAvail = freshRes.data?.data || freshRes.data || {};
+        } catch (err: any) {
+          if (err?.response?.status && err?.response?.status !== 404) {
+            throw err;
+          }
         }
 
-        const endpointsToTry = isSingleSlot
-          ? [
-              { method: 'put' as const, url: `/coach-app/slots/${payload.editingId}` },
-              { method: 'patch' as const, url: `/coach-app/slots/${payload.editingId}` },
-              { method: 'put' as const, url: `/coach-app/schedules/${payload.editingId}` },
-              { method: 'patch' as const, url: `/coach-app/schedules/${payload.editingId}` },
-            ]
-          : [
-              { method: 'put' as const, url: `/coach-app/schedules/${payload.editingId}` },
-              { method: 'patch' as const, url: `/coach-app/schedules/${payload.editingId}` },
-              { method: 'put' as const, url: `/coach-app/slots/${payload.editingId}` },
-            ];
+        const dayMap: Record<string, { revision?: number; ranges?: Array<{ startTime: string; endTime: string }> }> = {};
+        const list = Array.isArray(freshAvail)
+          ? freshAvail
+          : Array.isArray(freshAvail?.days)
+            ? freshAvail.days
+            : Array.isArray(freshAvail?.dates)
+              ? freshAvail.dates
+              : [];
+        list.forEach((item: any) => {
+          const dStr = item?.date || item?.localDate || item?.day;
+          if (dStr) {
+            dayMap[dStr] = {
+              revision: typeof item?.revision === 'number' ? item.revision : 0,
+              ranges: Array.isArray(item?.ranges) ? item.ranges : [],
+            };
+          }
+        });
+        if (!Array.isArray(freshAvail) && typeof freshAvail === 'object' && freshAvail !== null) {
+          Object.keys(freshAvail).forEach((k) => {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(k) && typeof freshAvail[k] === 'object' && freshAvail[k] !== null) {
+              dayMap[k] = {
+                revision: typeof freshAvail[k]?.revision === 'number' ? freshAvail[k].revision : 0,
+                ranges: Array.isArray(freshAvail[k]?.ranges) ? freshAvail[k].ranges : [],
+              };
+            }
+          });
+        }
 
-        for (const ep of endpointsToTry) {
-          try {
-            const res = ep.method === 'put'
-              ? await api.put(ep.url, updateBody)
-              : await api.patch(ep.url, updateBody);
-            return res.data;
-          } catch (putErr: any) {
-            const st = putErr?.response?.status;
-            if (st && st !== 404 && st !== 405) {
-              throw putErr;
+        // If editing an existing v3avail slot, remove the old range across its date span first
+        if (isEditingV3 && payload.editingId) {
+          const parts = String(payload.editingId).split(':');
+          const oldStartDate = parts[1];
+          const oldEndDate = parts.length >= 5 ? parts[2] : parts[1];
+          const oldStart = parts.length >= 5 ? parts[3] : parts[2];
+          const oldEnd = parts.length >= 5 ? parts[4] : parts[3];
+          if (oldStartDate && oldStart && oldEnd) {
+            const oldDates: string[] = [];
+            const sDt = new Date(`${oldStartDate}T00:00:00`);
+            const eDt = new Date(`${(oldEndDate || oldStartDate)}T00:00:00`);
+            const cDt = new Date(sDt);
+            while (!isNaN(cDt.getTime()) && cDt <= eDt && oldDates.length < 31) {
+              oldDates.push(`${cDt.getFullYear()}-${String(cDt.getMonth() + 1).padStart(2, '0')}-${String(cDt.getDate()).padStart(2, '0')}`);
+              cDt.setDate(cDt.getDate() + 1);
+            }
+            for (const oldDate of oldDates) {
+              const oldDay = dayMap[oldDate] || { revision: 0, ranges: [] };
+              const filteredOldRanges = (oldDay.ranges || []).filter(
+                (r) => !(r?.startTime === oldStart && r?.endTime === oldEnd)
+              );
+              if (!datesToUpdate.includes(oldDate)) {
+                const resOld = await api.put(`/coach-app/v3/availability/${oldDate}`, {
+                  available: filteredOldRanges.length > 0,
+                  expectedRevision: typeof oldDay.revision === 'number' ? oldDay.revision : 0,
+                  ranges: filteredOldRanges,
+                });
+                dayMap[oldDate] = {
+                  revision: typeof resOld.data?.data?.revision === 'number' ? resOld.data.data.revision : (oldDay.revision || 0) + 1,
+                  ranges: filteredOldRanges,
+                };
+              } else {
+                dayMap[oldDate] = { ...oldDay, ranges: filteredOldRanges };
+              }
             }
           }
         }
 
-        throw new Error(
-          'This schedule cannot be edited in-place because it has already started or is a recurring schedule. Please create a new slot for upcoming dates.'
-        );
+        let lastRes: any = null;
+        for (const dateIso of datesToUpdate) {
+          const existingDay = dayMap[dateIso] || { revision: 0, ranges: [] };
+          const existingRanges = Array.isArray(existingDay.ranges) ? existingDay.ranges : [];
+          const alreadyHasRange = existingRanges.some(
+            (r) => r?.startTime === start24 && r?.endTime === end24
+          );
+          const nextRanges = alreadyHasRange
+            ? existingRanges
+            : [...existingRanges, { startTime: start24, endTime: end24 }];
+
+          const res = await api.put(`/coach-app/v3/availability/${dateIso}`, {
+            available: true,
+            expectedRevision: typeof existingDay.revision === 'number' ? existingDay.revision : 0,
+            ranges: nextRanges,
+          });
+          lastRes = res.data;
+        }
+        return lastRes;
       }
 
-      if (isSingleSlot) {
-        const sessionPayload: any = {
-          locationId,
-          title: String(payload.title || `${sport} Coaching`).trim(),
-          date: payload.startDate,
-          startTime: formatTime24(payload.startTime),
-          endTime: formatTime24(payload.endTime),
-          capacity: cap,
-          sport
-        };
-        if (parsedPrice !== undefined) {
-          sessionPayload.price = parsedPrice;
-          sessionPayload.pricePerPerson = parsedPrice;
-        }
-        try {
-          const res = await api.post('/coach-app/sessions', sessionPayload);
-          return res.data;
-        } catch (err: any) {
-          // If sessions endpoint rejects or is not used, fallback to schedules
-          const schedPayload: any = {
-            locationId,
-            title: String(payload.title || `${sport} Coaching`).trim(),
-            startDate: payload.startDate,
-            endDate: payload.startDate,
-            daysOfWeek: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
-            startTime: formatTime24(payload.startTime),
-            endTime: formatTime24(payload.endTime),
-            capacity: cap,
-            sport
-          };
-          if (parsedPrice !== undefined) {
-            schedPayload.price = parsedPrice;
-            schedPayload.pricePerPerson = parsedPrice;
-          }
-          const schedResponse = await api.post('/coach-app/schedules', schedPayload);
-          return schedResponse.data;
-        }
-      } else {
-        const schedPayload: any = {
-          locationId,
-          title: String(payload.title || `${sport} Coaching`).trim(),
-          startDate: payload.startDate,
-          endDate: payload.endDate,
-          daysOfWeek: ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"],
-          startTime: formatTime24(payload.startTime),
-          endTime: formatTime24(payload.endTime),
-          capacity: cap,
-          sport
-        };
-        if (parsedPrice !== undefined) {
-          schedPayload.price = parsedPrice;
-          schedPayload.pricePerPerson = parsedPrice;
-        }
-        const schedResponse = await api.post('/coach-app/schedules', schedPayload);
-        return schedResponse.data;
-      }
+      throw new Error('This legacy schedule cannot be edited in-place. Please delete it or create a new availability window.');
     },
     onSuccess: () => {
       refetchSchedules();
+      refetchAvailability();
+      queryClient.invalidateQueries({ queryKey: ['coachRollingAvailability'] });
       queryClient.invalidateQueries({ queryKey: ['coachSchedules'] });
       queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
       queryClient.invalidateQueries({ queryKey: ['coachSlots'] });
@@ -772,7 +773,27 @@ export default function ScheduleScreen() {
       }
 
       const lowerMsg = String(serverMessage).toLowerCase();
+      const errCode = String(error?.response?.data?.code || error?.response?.data?.error?.code || '').toUpperCase();
       const status = error?.response?.status;
+
+      if (errCode === 'BASE_CHANGE_PENDING' || lowerMsg.includes('base_change_pending')) {
+        refetchAvailability();
+        queryClient.invalidateQueries({ queryKey: ['coachBaseLocation'] });
+        setSubmitError('A base location change is pending admin review. Current availability has been refreshed.');
+        return;
+      }
+      if (errCode === 'AVAILABILITY_REVISION_CONFLICT' || lowerMsg.includes('revision_conflict')) {
+        refetchAvailability();
+        setSubmitError('Availability changed on the server and has been refreshed. Please submit again.');
+        return;
+      }
+      if (errCode === 'AVAILABILITY_COMMITMENT_CONFLICT' || lowerMsg.includes('commitment_conflict')) {
+        refetchAvailability();
+        setFormErrors(prev => ({ ...prev, times: 'Retain the time range covering your existing booked session.' }));
+        setSubmitError('You have an existing booked commitment on this day. Please retain the range covering that session.');
+        return;
+      }
+
       const isPastError = lowerMsg.includes('past') || lowerMsg.includes('earlier') || lowerMsg.includes('before') || lowerMsg.includes('expired');
       const isConflict = status === 409 || 
                          (status === 400 && (lowerMsg.includes('conflict') || lowerMsg.includes('already') || lowerMsg.includes('overlap') || lowerMsg.includes('duplicate')));
@@ -799,13 +820,83 @@ export default function ScheduleScreen() {
   const { data: fetchedSchedules, isLoading: isSchedulesLoading, refetch: refetchSchedules } = useQuery({
     queryKey: ['coachSchedules'],
     queryFn: async () => {
-      const res = await api.get('/coach-app/schedules?status=active');
-      return res.data?.data || res.data || [];
+      try {
+        const res = await api.get('/coach-app/schedules?status=active');
+        return res.data?.data || res.data || [];
+      } catch {
+        return [];
+      }
     }
   });
 
   const deleteSlotMutation = useMutation({
     mutationFn: async (id: string) => {
+      if (id.startsWith('v3avail:')) {
+        const parts = id.split(':');
+        const startIso = parts[1];
+        const endIso = parts.length >= 5 ? parts[2] : parts[1];
+        const rangeStart = parts.length >= 5 ? parts[3] : parts[2];
+        const rangeEnd = parts.length >= 5 ? parts[4] : parts[3];
+        if (startIso) {
+          const datesToClear: string[] = [];
+          const sDt = new Date(`${startIso}T00:00:00`);
+          const eDt = new Date(`${(endIso || startIso)}T00:00:00`);
+          const cDt = new Date(sDt);
+          while (!isNaN(cDt.getTime()) && cDt <= eDt && datesToClear.length < 31) {
+            datesToClear.push(`${cDt.getFullYear()}-${String(cDt.getMonth() + 1).padStart(2, '0')}-${String(cDt.getDate()).padStart(2, '0')}`);
+            cDt.setDate(cDt.getDate() + 1);
+          }
+
+          let freshData: any = {};
+          try {
+            const freshRes = await api.get('/coach-app/v3/availability');
+            freshData = freshRes.data?.data || freshRes.data || {};
+          } catch (_) {}
+
+          const list = Array.isArray(freshData)
+            ? freshData
+            : Array.isArray(freshData?.days)
+              ? freshData.days
+              : Array.isArray(freshData?.dates)
+                ? freshData.dates
+                : [];
+
+          const todayIso = formatToDateString(new Date());
+          let updatedCount = 0;
+          let lastErr: any = null;
+          for (const dateIso of datesToClear) {
+            const dayEntry = list.find((d: any) => (d?.date || d?.localDate || d?.day) === dateIso)
+              || (!Array.isArray(freshData) && typeof freshData === 'object' ? freshData[dateIso] : null);
+            const currentRevision = (dayEntry && typeof dayEntry.revision === 'number') ? dayEntry.revision : 0;
+            const currentRanges: Array<{ startTime: string; endTime: string }> =
+              (dayEntry && Array.isArray(dayEntry.ranges)) ? dayEntry.ranges : [];
+
+            const nextRanges = currentRanges.filter(
+              (r) => !(r?.startTime === rangeStart && r?.endTime === rangeEnd)
+            );
+            try {
+              await api.put(`/coach-app/v3/availability/${dateIso}`, {
+                available: nextRanges.length > 0,
+                expectedRevision: currentRevision,
+                ranges: nextRanges,
+              });
+              updatedCount += 1;
+            } catch (putErr: any) {
+              if (dateIso === todayIso && datesToClear.length > 1) {
+                // Backend protects today's started schedule; continue clearing future dates
+                lastErr = putErr;
+                continue;
+              }
+              throw putErr;
+            }
+          }
+          if (updatedCount === 0 && lastErr) {
+            throw lastErr;
+          }
+          return { success: true };
+        }
+      }
+
       let deleted = false;
       let lastErr: any = null;
 
@@ -846,6 +937,8 @@ export default function ScheduleScreen() {
     },
     onSuccess: () => {
       refetchSchedules();
+      refetchAvailability();
+      queryClient.invalidateQueries({ queryKey: ['coachRollingAvailability'] });
       queryClient.invalidateQueries({ queryKey: ['coachSchedules'] });
       queryClient.invalidateQueries({ queryKey: ['coachSessions'] });
       queryClient.invalidateQueries({ queryKey: ['coachSlots'] });
@@ -939,7 +1032,112 @@ export default function ScheduleScreen() {
     };
   };
 
-  const slotsList = Array.isArray(fetchedSchedules) ? fetchedSchedules.map(mapBackendScheduleToSlot) : [];
+  const legacySlotsList = Array.isArray(fetchedSchedules) ? fetchedSchedules.map(mapBackendScheduleToSlot) : [];
+
+  const v3ExplicitRangeSlots = useMemo(() => {
+    const rawEntries: Array<{ dateIso: string; startTime: string; endTime: string }> = [];
+    const list = Array.isArray(availabilityData)
+      ? availabilityData
+      : Array.isArray(availabilityData?.days)
+        ? availabilityData.days
+        : Array.isArray(availabilityData?.dates)
+          ? availabilityData.dates
+          : [];
+
+    const collectDay = (dateIso: string, entry: any) => {
+      if (!dateIso || !entry || entry.available !== true || !Array.isArray(entry.ranges) || entry.ranges.length === 0) return;
+      entry.ranges.forEach((r: any) => {
+        if (r?.startTime && r?.endTime) {
+          rawEntries.push({ dateIso, startTime: r.startTime, endTime: r.endTime });
+        }
+      });
+    };
+
+    list.forEach((item: any) => {
+      const dStr = item?.date || item?.localDate || item?.day;
+      if (dStr) collectDay(dStr, item);
+    });
+    if (!Array.isArray(availabilityData) && typeof availabilityData === 'object' && availabilityData !== null) {
+      Object.keys(availabilityData).forEach((k) => {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(k)) collectDay(k, availabilityData[k]);
+      });
+    }
+
+    // Group consecutive dates sharing the same (startTime, endTime) into a single clean card
+    rawEntries.sort((a, b) =>
+      a.startTime !== b.startTime
+        ? a.startTime.localeCompare(b.startTime)
+        : a.endTime !== b.endTime
+          ? a.endTime.localeCompare(b.endTime)
+          : a.dateIso.localeCompare(b.dateIso)
+    );
+
+    const grouped: Array<{ startDate: string; endDate: string; startTime: string; endTime: string }> = [];
+    for (const cur of rawEntries) {
+      const last = grouped[grouped.length - 1];
+      if (last && last.startTime === cur.startTime && last.endTime === cur.endTime) {
+        const prevDt = new Date(`${last.endDate}T00:00:00`);
+        prevDt.setDate(prevDt.getDate() + 1);
+        const expectedNext = `${prevDt.getFullYear()}-${String(prevDt.getMonth() + 1).padStart(2, '0')}-${String(prevDt.getDate()).padStart(2, '0')}`;
+        if (cur.dateIso === expectedNext || cur.dateIso === last.endDate) {
+          last.endDate = cur.dateIso;
+          continue;
+        }
+      }
+      grouped.push({
+        startDate: cur.dateIso,
+        endDate: cur.dateIso,
+        startTime: cur.startTime,
+        endTime: cur.endTime,
+      });
+    }
+
+    grouped.sort((a, b) => a.startDate.localeCompare(b.startDate));
+
+    return grouped.map((g) => {
+      const startObj = parseTimeAndDateToDateObject(g.startDate, g.startTime);
+      const endObj = parseTimeAndDateToDateObject(g.startDate, g.endTime);
+      const diffHrs = Math.max(0.5, (endObj.getTime() - startObj.getTime()) / (1000 * 60 * 60));
+      const sportLabel = coachRegisteredSports[0] || 'Coaching';
+      return {
+        id: `v3avail:${g.startDate}:${g.endDate}:${g.startTime}:${g.endTime}`,
+        title: `${sportLabel} Availability`,
+        type: 'Available Window',
+        sport: sportLabel,
+        location: 'Approved Base Area (5 km)',
+        city: '',
+        address: '',
+        date: g.startDate === g.endDate ? g.startDate : `${g.startDate} → ${g.endDate}`,
+        endDate: g.endDate,
+        rawStartTime: g.startTime,
+        rawEndTime: g.endTime,
+        time: `${formatTime12Display(parseTimeStringToDate(g.startTime))} - ${formatTime12Display(parseTimeStringToDate(g.endTime))}`,
+        duration: `${Math.round(diffHrs * 10) / 10} Hr${diffHrs > 1 ? 's' : ''}`,
+        capacity: 1,
+        booked: 0,
+        status: 'available',
+        isV3Range: true,
+        raw: {
+          startDateStr: g.startDate,
+          endDateStr: g.endDate === g.startDate ? '' : g.endDate,
+          startTimeIso: startObj.toISOString(),
+          endTimeIso: endObj.toISOString(),
+          locationName: 'Approved Base Area',
+          locationAddress: '',
+          locationCity: '',
+          capacity: '1',
+          sport: sportLabel,
+        },
+      };
+    });
+  }, [availabilityData, coachRegisteredSports]);
+
+  // Use v3 Direct Coaching availability when available so legacy test schedules never appear as phantom slots
+  const hasV3AvailabilityObj = availabilityData && typeof availabilityData === 'object' && Object.keys(availabilityData).length > 0;
+  const slotsList = useMemo(
+    () => (hasV3AvailabilityObj ? v3ExplicitRangeSlots : legacySlotsList),
+    [hasV3AvailabilityObj, v3ExplicitRangeSlots, legacySlotsList]
+  );
 
   const existingSlotsForSelectedDate = useMemo(() => {
     if (!startDate) return [];
@@ -966,15 +1164,6 @@ export default function ScheduleScreen() {
 
   const validate = () => {
     const errs: Record<string, string> = {};
-    const titleVal = String(newTitle || '').trim();
-    const locNameVal = String(locationName || '').trim();
-    const locCityVal = String(locationCity || '').trim();
-    const locAddressVal = String(locationAddress || '').trim();
-
-    if (!titleVal) errs.title = 'Title is required';
-    if (!locNameVal) errs.locationName = 'Location name is required';
-    if (!locCityVal) errs.locationCity = 'City is required';
-    if (!locAddressVal) errs.locationAddress = 'Address is required';
     if (!startDate) errs.dates = 'Date selection is required';
 
     const sTime = startTime instanceof Date ? startTime : new Date(startTime);
@@ -1102,13 +1291,8 @@ export default function ScheduleScreen() {
     const initialSport = coachRegisteredSports[0] || cleanSport(selectedSport) || 'Tennis';
     setSelectedSport(initialSport);
     setNewTitle(`${initialSport} Coaching`);
-    if (availableCalendarDates.length > 0) {
-      setStartDate(availableCalendarDates[0]);
-      setEndDate(availableCalendarDates.length > 1 ? availableCalendarDates[availableCalendarDates.length - 1] : '');
-    } else {
-      setStartDate('');
-      setEndDate('');
-    }
+    setStartDate('');
+    setEndDate('');
 
     const existingLocs = extractLocationsArray(locationsResponse);
     if (existingLocs.length > 0) {
@@ -1168,80 +1352,6 @@ export default function ScheduleScreen() {
         <Typography variant="body1" color="muted" className="mb-4 font-outfit">
           Manage your coaching availability and schedule slots
         </Typography>
-
-        {/* Rolling 30-Day Availability Card */}
-        <View className="bg-white rounded-2xl p-4 mb-5 border border-gray-100 shadow-sm">
-          <View className="flex-row items-center justify-between mb-2">
-            <View className="flex-row items-center">
-              <Ionicons name="calendar-outline" size={18} color="#FF5100" />
-              <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px] ml-1.5">
-                30-Day Availability Calendar
-              </Typography>
-            </View>
-            <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
-              Tap a day to toggle
-            </Typography>
-          </View>
-
-          {availabilityConflict && (
-            <View className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 mb-2.5 flex-row items-center">
-              <Ionicons name="alert-circle" size={16} color="#D97706" />
-              <Typography variant="caption" className="text-amber-800 font-outfit text-[11px] ml-1.5 flex-1">
-                {availabilityConflict}
-              </Typography>
-            </View>
-          )}
-
-          <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-            <View className="flex-row gap-2 py-1">
-              {rolling30Days.map((day) => {
-                const isBusy = togglingDate === day.iso;
-                return (
-                  <TouchableOpacity
-                    key={day.iso}
-                    disabled={isBusy}
-                    onPress={() => handleToggleDayAvailability(day)}
-                    activeOpacity={0.8}
-                    className={`w-[60px] py-2.5 rounded-xl border items-center justify-center ${
-                      day.isToday
-                        ? 'bg-gray-100 border-gray-200 opacity-75'
-                        : day.available
-                        ? 'bg-emerald-50 border-emerald-400'
-                        : 'bg-[#F8FAFC] border-gray-200'
-                    }`}
-                  >
-                    <Typography
-                      variant="caption"
-                      className={`font-outfit text-[10px] ${day.available ? 'text-emerald-700' : 'text-gray-500'}`}
-                    >
-                      {day.dayName}
-                    </Typography>
-                    <Typography
-                      variant="subtitle2"
-                      weight="bold"
-                      className={`font-outfit-bold text-[15px] my-0.5 ${day.available ? 'text-emerald-900' : 'text-[#0F2C59]'}`}
-                    >
-                      {day.dateNum}
-                    </Typography>
-                    <Typography
-                      variant="caption"
-                      className={`font-outfit text-[9px] ${day.available ? 'text-emerald-700' : 'text-gray-400'}`}
-                    >
-                      {day.monthName}
-                    </Typography>
-                    <View className="mt-1">
-                      {isBusy ? (
-                        <ActivityIndicator size="small" color="#FF5100" />
-                      ) : (
-                        <View className={`w-2 h-2 rounded-full ${day.available ? 'bg-emerald-500' : 'bg-gray-300'}`} />
-                      )}
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
-          </ScrollView>
-        </View>
 
         {/* Leave Requests Card (for Permanent Coaches / Leave Tracking) */}
         <View className="bg-white rounded-2xl p-4 mb-5 border border-gray-100 shadow-sm">
@@ -1326,7 +1436,9 @@ export default function ScheduleScreen() {
                   <Typography variant="h3" color="secondary" className="font-outfit-bold">{slot.title}</Typography>
                   <Typography variant="caption" color="muted" className="mt-1 font-outfit">{slot.date}</Typography>
                   {slot.raw?.locationName ? (
-                    <Typography variant="overline" color="text" className="mt-1 font-outfit opacity-75">{slot.raw.locationName} ({slot.raw.locationCity})</Typography>
+                    <Typography variant="overline" color="text" className="mt-1 font-outfit opacity-75">
+                      {slot.raw.locationName}{slot.raw.locationCity ? ` (${slot.raw.locationCity})` : ''}
+                    </Typography>
                   ) : null}
                 </View>
                 <View className="items-end">
@@ -1438,83 +1550,19 @@ export default function ScheduleScreen() {
                   error={formErrors.title}
                 />
 
-                {(() => {
-                  const existingLocs = extractLocationsArray(locationsResponse);
-                  if (existingLocs.length === 0) return null;
-                  return (
-                    <View className="mb-2">
-                      <Typography variant="caption" color="secondary" weight="bold" className="mb-2 ml-1 font-outfit-bold uppercase tracking-wider text-gray-500">
-                        Select Existing Venue
-                      </Typography>
-                      <ScrollView horizontal showsHorizontalScrollIndicator={false} className="flex-row py-1">
-                        {existingLocs.map((loc: any) => {
-                          const isLocSelected = String(locationName || '').toLowerCase() === String(loc.name || '').toLowerCase();
-                          return (
-                            <TouchableOpacity
-                              key={loc._id || loc.id}
-                              onPress={() => {
-                                setLocationName(loc.name || '');
-                                setLocationCity(loc.city || '');
-                                setLocationAddress(loc.address || '');
-                                validateField('locationName', loc.name || '');
-                                validateField('locationCity', loc.city || '');
-                                validateField('locationAddress', loc.address || '');
-                              }}
-                              activeOpacity={0.8}
-                              className={`px-3.5 py-2 rounded-xl border mr-2 flex-row items-center ${
-                                isLocSelected ? 'bg-secondary border-secondary' : 'bg-white border-gray-200'
-                              }`}
-                            >
-                              <Ionicons name="location" size={13} color={isLocSelected ? '#FF5100' : '#6B7280'} style={{ marginRight: 4 }} />
-                              <Typography color={isLocSelected ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-xs">
-                                {loc.name}
-                              </Typography>
-                            </TouchableOpacity>
-                          );
-                        })}
-                      </ScrollView>
-                    </View>
-                  );
-                })()}
-
-                <TextInput 
-                  label="Location Name"
-                  placeholder="e.g. Ameerpet Cricket Ground"
-                  value={locationName}
-                  onChangeText={(text) => {
-                    setLocationName(text);
-                    validateField('locationName', text);
-                  }}
-                  onBlur={() => validateField('locationName', locationName)}
-                  error={formErrors.locationName}
-                />
-
-                <View className="flex-row gap-4 mb-4">
-                  <View className="flex-1">
-                    <TextInput 
-                      label="City"
-                      placeholder="e.g. Hyderabad"
-                      value={locationCity}
-                      onChangeText={(text) => {
-                        setLocationCity(text);
-                        validateField('locationCity', text);
-                      }}
-                      onBlur={() => validateField('locationCity', locationCity)}
-                      error={formErrors.locationCity}
-                    />
+                <View className="mb-4 flex-row items-center bg-blue-50/90 border border-blue-200/80 px-4 py-3 rounded-2xl">
+                  <View className="w-8 h-8 rounded-full bg-blue-100 items-center justify-center mr-3">
+                    <Ionicons name="location" size={16} color="#0F2C59" />
                   </View>
                   <View className="flex-1">
-                    <TextInput 
-                      label="Address"
-                      placeholder="e.g. 123 Main St"
-                      value={locationAddress}
-                      onChangeText={(text) => {
-                        setLocationAddress(text);
-                        validateField('locationAddress', text);
-                      }}
-                      onBlur={() => validateField('locationAddress', locationAddress)}
-                      error={formErrors.locationAddress}
-                    />
+                    <Typography variant="caption" color="muted" weight="bold" className="font-outfit-bold text-[10px] uppercase tracking-wider">
+                      Service Area (Approved Base)
+                    </Typography>
+                    <Typography variant="body2" color="secondary" weight="medium" className="font-outfit-medium text-xs mt-0.5">
+                      {Array.isArray(locationsResponse) && locationsResponse.length > 0
+                        ? 'Your approved base location (5 km radius) is used automatically.'
+                        : 'Set your base location in Coaching Locations so customers within 5 km can book you.'}
+                    </Typography>
                   </View>
                 </View>
 
