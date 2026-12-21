@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { View, ScrollView, TouchableOpacity, KeyboardAvoidingView, Platform, Alert, Modal, ActivityIndicator } from 'react-native';
+import { View, ScrollView, TouchableOpacity, KeyboardAvoidingView, Platform, Alert, Modal, ActivityIndicator, Keyboard } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { router, useLocalSearchParams, useNavigation } from 'expo-router';
 import { safeGoBack } from '@/utils/navigation';
@@ -75,6 +75,22 @@ export default function LoginScreen() {
   const [forgotSuccess, setForgotSuccess] = useState<string | null>(null);
   const [isSendingForgotOtp, setIsSendingForgotOtp] = useState(false);
   const [isResettingPassword, setIsResettingPassword] = useState(false);
+  const [forgotKeyboardHeight, setForgotKeyboardHeight] = useState(0);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      setForgotKeyboardHeight(e.endCoordinates?.height || 0);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setForgotKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const sanitizeErrorMessage = (err: any): string => {
     return getFriendlyAuthErrorMessage(err, role, 'login');
@@ -859,17 +875,26 @@ export default function LoginScreen() {
       <Modal
         visible={showForgotPasswordModal}
         transparent
-        animationType="slide"
+        statusBarTranslucent
+        animationType="fade"
         onRequestClose={() => setShowForgotPasswordModal(false)}
       >
-        <KeyboardAvoidingView 
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          className="flex-1 bg-black/50 justify-end"
+        <View
+          className="flex-1 justify-center px-5"
+          style={{
+            backgroundColor: 'rgba(11, 30, 61, 0.72)',
+            paddingBottom: forgotKeyboardHeight > 0 ? Math.min(forgotKeyboardHeight, 320) : 0,
+          }}
         >
           <View 
-            className="bg-white rounded-t-[32px] px-6 pt-5 pb-8 shadow-2xl"
-            style={{ paddingBottom: Math.max(insets.bottom + 20, 28) }}
+            className="bg-white rounded-[28px] px-6 pt-5 pb-6 shadow-2xl"
+            style={{ backgroundColor: '#FFFFFF', maxHeight: '85%', elevation: 24 }}
           >
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              bounces={false}
+            >
             <View className="w-12 h-1 bg-gray-300 rounded-full self-center mb-4" />
             
             <View className="flex-row justify-between items-center pb-3 border-b border-gray-100 mb-4">
@@ -973,8 +998,9 @@ export default function LoginScreen() {
                 </TouchableOpacity>
               </View>
             )}
+            </ScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
     </SafeAreaView>
   );
