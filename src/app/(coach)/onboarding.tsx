@@ -12,6 +12,7 @@ import { WebView } from 'react-native-webview';
 import * as Location from 'expo-location';
 import { getMapHtml } from '@/utils/mapHtml';
 import { extractBaseLocation, formatCoords } from '@/utils/baseLocationHelpers';
+import { inferIndianStateCode } from '@/utils/customerCommunities';
 
 interface LocalFile {
   id: string;
@@ -62,7 +63,7 @@ export default function CoachOnboardingScreen() {
 
   const [showAgreementModal, setShowAgreementModal] = useState(false);
   const [isFetchingTerms, setIsFetchingTerms] = useState(false);
-  const [agreementData, setAgreementData] = useState<{ title: string; text: string }>({
+  const [agreementData, setAgreementData] = useState<{ title: string; text: string; version?: string }>({
     title: 'Coach Agreement',
     text: ''
   });
@@ -273,7 +274,8 @@ export default function CoachOnboardingScreen() {
     if (termsQueryData) {
       setAgreementData({
         title: termsQueryData.title || 'Coach Agreement',
-        text: termsQueryData.text || termsQueryData.content || ''
+        text: termsQueryData.text || termsQueryData.content || '',
+        version: termsQueryData.version,
       });
     }
   }, [termsQueryData]);
@@ -446,6 +448,16 @@ export default function CoachOnboardingScreen() {
       formData.append('requestedIndividualPrice', String(Number(requestedIndividualPrice) || 0));
       formData.append('requestedGroupPricePerPerson', String(Number(requestedGroupPricePerPerson) || 0));
       formData.append('agreedToTerms', 'true');
+      if (agreementData.version) {
+        formData.append('agreementVersion', agreementData.version);
+      }
+      const supplierAddrStr = [fullAddress.line1, fullAddress.city, fullAddress.state, fullAddress.pincode].filter(Boolean).join(', ') || city.trim() || 'Hyderabad';
+      formData.append('financialDetails', JSON.stringify({
+        supplierName: String(user?.name || 'Coach').trim(),
+        supplierAddress: supplierAddrStr,
+        stateCode: inferIndianStateCode(fullAddress.state || fullAddress.city),
+        gstRegistration: 'NOT_REGISTERED',
+      }));
 
       selectedFiles.forEach((file) => {
         formData.append('documents', {
@@ -562,7 +574,8 @@ export default function CoachOnboardingScreen() {
       if (termsObj) {
         setAgreementData({
           title: termsObj.title || 'Coach Agreement',
-          text: termsObj.text || termsObj.content || ''
+          text: termsObj.text || termsObj.content || '',
+          version: termsObj.version,
         });
       }
     } catch (e) {

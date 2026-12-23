@@ -17,6 +17,35 @@ export interface CustomerCommunity {
   updatedAt?: string;
 }
 
+const INDIAN_STATE_CODE_ENTRIES: Array<[string, string]> = [
+  ['andhra pradesh', '37'], ['arunachal pradesh', '12'], ['assam', '18'], ['bihar', '10'],
+  ['chhattisgarh', '22'], ['goa', '30'], ['gujarat', '24'], ['haryana', '06'],
+  ['himachal pradesh', '02'], ['jharkhand', '20'], ['karnataka', '29'], ['kerala', '32'],
+  ['madhya pradesh', '23'], ['maharashtra', '27'], ['manipur', '14'], ['meghalaya', '17'],
+  ['mizoram', '15'], ['nagaland', '13'], ['odisha', '21'], ['punjab', '03'],
+  ['rajasthan', '08'], ['sikkim', '11'], ['tamil nadu', '33'], ['telangana', '36'],
+  ['tripura', '16'], ['uttar pradesh', '09'], ['uttarakhand', '05'], ['west bengal', '19'],
+  ['delhi', '07'], ['chandigarh', '04'], ['puducherry', '34'], ['jammu', '01'],
+  // Major cities -> state code
+  ['hyderabad', '36'], ['secunderabad', '36'], ['warangal', '36'],
+  ['bengaluru', '29'], ['bangalore', '29'], ['mysuru', '29'],
+  ['mumbai', '27'], ['pune', '27'], ['nagpur', '27'], ['thane', '27'],
+  ['chennai', '33'], ['coimbatore', '33'], ['madurai', '33'],
+  ['visakhapatnam', '37'], ['vijayawada', '37'], ['tirupati', '37'],
+  ['kolkata', '19'], ['ahmedabad', '24'], ['surat', '24'],
+  ['jaipur', '08'], ['lucknow', '09'], ['noida', '09'], ['gurgaon', '06'], ['gurugram', '06'],
+  ['kochi', '32'], ['thiruvananthapuram', '32'],
+];
+
+export function inferIndianStateCode(value?: string): string {
+  const lower = String(value || '').trim().toLowerCase();
+  if (/^\d{2}$/.test(lower)) return lower;
+  for (const [key, code] of INDIAN_STATE_CODE_ENTRIES) {
+    if (lower.includes(key)) return code;
+  }
+  return '36';
+}
+
 const storageKey = (userId: string) => `arenova_communities_${userId || 'guest'}`.replace(/[^a-zA-Z0-9._-]/g, '_');
 
 function mapServerCommunity(c: any): CustomerCommunity {
@@ -82,7 +111,7 @@ export async function upsertSavedCommunityV3(
     ...(entry.blockTower ? { blockOrTower: entry.blockTower } : {}),
     ...(entry.landmark ? { landmark: entry.landmark } : {}),
     ...(entry.facilityInstructions ? { facilityInstructions: entry.facilityInstructions } : {}),
-    ...(entry.stateCode ? { stateCode: entry.stateCode } : {}),
+    stateCode: entry.stateCode || inferIndianStateCode(entry.city || entry.address),
   };
 
   let saved: CustomerCommunity = {

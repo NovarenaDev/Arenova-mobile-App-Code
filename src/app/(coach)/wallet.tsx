@@ -62,8 +62,10 @@ export default function WalletScreen() {
       const v3WalletData = v3WalletRes.status === 'fulfilled' ? (v3WalletRes.value.data?.data || v3WalletRes.value.data) : {};
       const walletData = walletRes.status === 'fulfilled' ? walletRes.value.data : {};
       const earningsData = earningsRes.status === 'fulfilled' ? (earningsRes.value.data?.data || earningsRes.value.data) : {};
-      const v3Available = typeof v3WalletData?.availablePaise === 'number' ? Math.round(v3WalletData.availablePaise / 100) : undefined;
-      const v3Pending = typeof v3WalletData?.pendingPaise === 'number' ? Math.round(v3WalletData.pendingPaise / 100) : undefined;
+      const rawAvail = v3WalletData?.directAvailablePaise ?? v3WalletData?.availablePaise;
+      const rawPend = v3WalletData?.directPendingPaise ?? v3WalletData?.pendingPaise;
+      const v3Available = typeof rawAvail === 'number' ? Math.round(rawAvail / 100) : undefined;
+      const v3Pending = typeof rawPend === 'number' ? Math.round(rawPend / 100) : undefined;
       return {
         ...walletData,
         data: {
@@ -91,10 +93,13 @@ export default function WalletScreen() {
     summaryData?.escrowBalance ?? 
     0
   );
-  const disputedBalance = typeof summaryData?.disputedPaise === 'number' ? Math.round(summaryData.disputedPaise / 100) : Number(summaryData?.disputedBalance ?? 0);
-  const reservedBalance = typeof summaryData?.reservedPaise === 'number' ? Math.round(summaryData.reservedPaise / 100) : Number(summaryData?.reservedBalance ?? 0);
-  const paidBalance = typeof summaryData?.paidPaise === 'number' ? Math.round(summaryData.paidPaise / 100) : Number(summaryData?.paidBalance ?? summaryData?.totalWithdrawn ?? 0);
-  const hasV3Wallet = typeof summaryData?.availablePaise === 'number' || typeof summaryData?.pendingPaise === 'number';
+  const rawFrozen = summaryData?.directFrozenPaise ?? summaryData?.disputedPaise;
+  const rawReserved = summaryData?.directReservedPaise ?? summaryData?.reservedPaise;
+  const rawPaid = summaryData?.directPaidPaise ?? summaryData?.paidPaise;
+  const disputedBalance = typeof rawFrozen === 'number' ? Math.round(rawFrozen / 100) : Number(summaryData?.disputedBalance ?? 0);
+  const reservedBalance = typeof rawReserved === 'number' ? Math.round(rawReserved / 100) : Number(summaryData?.reservedBalance ?? 0);
+  const paidBalance = typeof rawPaid === 'number' ? Math.round(rawPaid / 100) : Number(summaryData?.paidBalance ?? summaryData?.totalWithdrawn ?? 0);
+  const hasV3Wallet = typeof (summaryData?.directAvailablePaise ?? summaryData?.availablePaise) === 'number' || typeof (summaryData?.directPendingPaise ?? summaryData?.pendingPaise) === 'number';
   const totalEarnings = Number(
     summaryData?.totalEarnings ?? 
     summaryData?.earnings ?? 
@@ -114,7 +119,10 @@ export default function WalletScreen() {
     queryFn: async () => {
       try {
         const res = await api.get('/coach-app/v3/bank-account');
-        return res.data?.data || res.data || null;
+        if (res.data && 'data' in res.data) {
+          return res.data.data || null;
+        }
+        return res.data || null;
       } catch {
         return null;
       }
@@ -475,21 +483,28 @@ export default function WalletScreen() {
               </View>
             </View>
 
-            {bankAccountData && (
+            {bankAccountData && (bankAccountData.status || bankAccountData.lastFour || bankAccountData.maskedAccountNumber || bankAccountData.accountHolder) ? (
               <View className="bg-white rounded-3xl p-4 mb-5 shadow-sm border border-gray-100 flex-row items-center justify-between">
                 <View className="flex-1 pr-3">
                   <Typography variant="subtitle2" weight="bold" className="text-[#0F2C59]">
-                    Bank Account {bankAccountData.maskedAccountNumber || bankAccountData.maskedDestination || ''}
+                    Bank Account {bankAccountData.maskedAccountNumber || bankAccountData.maskedDestination || (bankAccountData.lastFour ? `•••• ${bankAccountData.lastFour}` : '')}
                   </Typography>
                   <Typography variant="caption" color="muted">
                     {bankAccountData.accountHolder || ''} {bankAccountData.ifsc ? `• ${bankAccountData.ifsc}` : ''}
                   </Typography>
                 </View>
-                <View className={`px-2.5 py-1 rounded-full ${String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'bg-emerald-100' : 'bg-amber-100'}`}>
-                  <Typography variant="caption" weight="bold" className={String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'text-emerald-800 text-[10px]' : 'text-amber-800 text-[10px]'}>
+                <View className={`px-2.5 py-1 rounded-full ${String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'bg-emerald-100' : String(bankAccountData.status || '').toUpperCase() === 'REJECTED' ? 'bg-red-100' : 'bg-amber-100'}`}>
+                  <Typography variant="caption" weight="bold" className={String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'text-emerald-800 text-[10px]' : String(bankAccountData.status || '').toUpperCase() === 'REJECTED' ? 'text-red-800 text-[10px]' : 'text-amber-800 text-[10px]'}>
                     {String(bankAccountData.status || 'PENDING').toUpperCase()}
                   </Typography>
                 </View>
+              </View>
+            ) : (
+              <View className="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 mb-5 flex-row items-center">
+                <Ionicons name="card-outline" size={18} color="#1D4ED8" />
+                <Typography variant="caption" className="text-blue-900 ml-2.5 flex-1 text-[11px]">
+                  No bank account linked yet. Select Bank Account below to submit your details and proof for verification.
+                </Typography>
               </View>
             )}
 

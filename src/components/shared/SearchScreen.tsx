@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { View, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Image } from 'react-native';
+import React, { useState, useEffect, useMemo } from 'react';
+import { View, ScrollView, TouchableOpacity, ActivityIndicator, Alert, Image, Linking } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button, TextInput } from '@/components/ui';
@@ -43,21 +43,101 @@ export default function FindCoachScreen() {
   const [activeFilter, setActiveFilter] = useState(sport || 'All');
   const [searchQuery, setSearchQuery] = useState('');
   const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [areaLabel, setAreaLabel] = useState<string>('Detecting location...');
+  const [gpsDenied, setGpsDenied] = useState(false);
+  const [selectedParticipantId, setSelectedParticipantId] = useState<string>('self');
+  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [selectedStartTime, setSelectedStartTime] = useState<string>('');
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
+
+  const fetchGpsLocation = async (promptIfDenied = false) => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        setGpsDenied(true);
+        setAreaLabel('Location permission needed');
+        if (promptIfDenied) {
+          Alert.alert(
+            'Location Needed',
+            'Please allow location access to find coaches within 5 km.',
+            [
+              { text: 'Cancel', style: 'cancel' },
+              { text: 'Open Settings', onPress: () => Linking.openSettings() },
+            ]
+          );
+        }
+        return;
+      }
+      setGpsDenied(false);
+      const pos =
+        (await Location.getLastKnownPositionAsync().catch(() => null)) ||
+        (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null));
+      if (pos?.coords) {
+        const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setCoords(nextCoords);
+        const rev = await Location.reverseGeocodeAsync({
+          latitude: nextCoords.lat,
+          longitude: nextCoords.lng,
+        }).catch(() => []);
+        if (rev?.[0]) {
+          const area = (rev[0].district || rev[0].subregion || '').trim();
+          const city = (rev[0].city || rev[0].region || '').trim();
+          setAreaLabel(area && city && area.toLowerCase() !== city.toLowerCase() ? `${area}, ${city}` : (city || area || 'Current Location'));
+        } else {
+          setAreaLabel('Current Location');
+        }
+      } else {
+        setAreaLabel('Tap to retry GPS');
+      }
+    } catch {
+      setAreaLabel('Tap to retry GPS');
+    }
+  };
 
   useEffect(() => {
-    let mounted = true;
-    (async () => {
+    fetchGpsLocation(false);
+  }, []);
+
+  const { data: childrenList = [] } = useQuery({
+    queryKey: ['searchParentChildren'],
+    queryFn: async () => {
       try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status === 'granted') {
-          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-          if (mounted && pos?.coords) {
-            setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
-          }
-        }
-      } catch (_) {}
-    })();
-    return () => { mounted = false; };
+        const res = await api.get('/users/me/children');
+        const list = res.data?.data || res.data || [];
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
+    },
+    enabled: user?.role === 'parent',
+  });
+
+  const dateFilterOptions = useMemo(() => {
+    const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    return Array.from({ length: 7 }, (_, idx) => {
+      const d = new Date();
+      d.setDate(d.getDate() + idx);
+      const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      return {
+        iso,
+        label: idx === 0 ? 'Today' : `${days[d.getDay()]} ${d.getDate()} ${months[d.getMonth()]}`,
+      };
+    });
+  }, []);
+
+  const timeFilterOptions = useMemo(() => {
+    const items: Array<{ value: string; label: string }> = [];
+    for (let h = 6; h <= 21; h++) {
+      for (const m of [0, 30]) {
+        if (h === 21 && m === 30) continue;
+        const value = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+        const ampm = h >= 12 ? 'PM' : 'AM';
+        const dispH = h % 12 || 12;
+        items.push({ value, label: `${dispH}:${String(m).padStart(2, '0')} ${ampm}` });
+      }
+    }
+    return items;
   }, []);
 
   useEffect(() => {
@@ -104,30 +184,67 @@ export default function FindCoachScreen() {
     return merged;
   }, [activeSportsApi, sport]);
 
+  const [nearbyFallbackUsed, setNearbyFallbackUsed] = useState(false);
+
   const { data: coachesResponse, isLoading, refetch, isRefetching } = useQuery({
-    queryKey: ['coaches', activeFilter, searchQuery, coords?.lat, coords?.lng],
+    queryKey: ['coaches', activeFilter, searchQuery, coords?.lat, coords?.lng, selectedParticipantId, selectedDate, selectedStartTime, activeSportsApi.length],
     queryFn: async () => {
+      setNearbyFallbackUsed(false);
       if (coords) {
         try {
-          const v3Params: any = {
+          const sportsToQuery = activeFilter !== 'All'
+            ? [activeFilter]
+            : (activeSportsApi.length > 0 ? activeSportsApi : ['Badminton', 'Tennis', 'Cricket', 'Football', 'Pickleball']);
+
+          const commonParams: any = {
             lat: coords.lat,
             lng: coords.lng,
             offset: 0,
             limit: 20,
           };
-          if (activeFilter !== 'All') {
-            v3Params.sport = activeFilter;
+          if (selectedDate) {
+            commonParams.date = selectedDate;
+            if (selectedStartTime) {
+              commonParams.startTime = selectedStartTime;
+            }
           }
-          const v3Res = await api.get('/v3/coaches', { params: v3Params });
-          const v3List = v3Res.data?.data?.coaches;
-          if (Array.isArray(v3List)) {
-            return { data: v3List };
+          if (user?.role === 'parent' && selectedParticipantId && selectedParticipantId !== 'self') {
+            commonParams.participantId = selectedParticipantId;
           }
-        } catch (errV3: any) {
-          if (errV3?.response?.status && errV3.response.status !== 404) {
-            // Fall through to legacy/v2 only on 404 or empty
+
+          const results = await Promise.allSettled(
+            sportsToQuery.map((sp) => api.get('/v3/coaches', { params: { ...commonParams, sport: sp } }))
+          );
+
+          const mergedV3: any[] = [];
+          const seenIds = new Set<string>();
+          let anyV3Succeeded = false;
+
+          for (const res of results) {
+            if (res.status === 'fulfilled') {
+              anyV3Succeeded = true;
+              const list = res.value.data?.data?.coaches || res.value.data?.coaches || [];
+              if (Array.isArray(list)) {
+                for (const c of list) {
+                  const cid = String(c?.id || c?._id || '');
+                  if (cid && !seenIds.has(cid)) {
+                    seenIds.add(cid);
+                    mergedV3.push(c);
+                  }
+                }
+              }
+            }
           }
-        }
+
+          if (mergedV3.length > 0) {
+            return { data: mergedV3 };
+          }
+          // If user explicitly filtered by date/time, empty result is valid
+          if (anyV3Succeeded && selectedDate) {
+            return { data: [] };
+          }
+        } catch (_) {}
+
         try {
           const v2Params: any = {
             lat: coords.lat,
@@ -154,6 +271,9 @@ export default function FindCoachScreen() {
         params.sport = activeFilter;
       }
       const res = await api.get('/coaches', { params });
+      if (coords && !selectedDate) {
+        setNearbyFallbackUsed(true);
+      }
       return res.data;
     }
   });
@@ -216,31 +336,176 @@ export default function FindCoachScreen() {
         </TouchableOpacity>
       </View>
 
-      <View className="px-4 py-4 bg-white border-b border-gray-100 shadow-sm z-10">
-        <TextInput 
-          placeholder="Search for coaches, skills, or sports" 
-          value={searchQuery}
-          onChangeText={setSearchQuery}
-          leftIcon={<Ionicons name="search" size={20} color="#9CA3AF" />}
-        />
+      <View className="px-4 py-3 bg-white border-b border-gray-100 shadow-sm z-10">
+        <TouchableOpacity
+          onPress={() => fetchGpsLocation(gpsDenied)}
+          activeOpacity={0.8}
+          className="flex-row items-center justify-between bg-[#EFF6FF] border border-[#BFDBFE] rounded-xl px-3.5 py-2 mb-3"
+        >
+          <View className="flex-row items-center flex-1 mr-2">
+            <View className="w-6 h-6 rounded-full bg-white items-center justify-center mr-2">
+              <Ionicons name="location-sharp" size={14} color="#FF5100" />
+            </View>
+            <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-xs flex-1" numberOfLines={1}>
+              {areaLabel}
+            </Typography>
+          </View>
+          <View className="bg-[#0F2C59] px-2.5 py-1 rounded-full">
+            <Typography variant="caption" color="white" weight="bold" className="font-outfit-bold text-[10px]">
+              {gpsDenied ? 'Enable GPS' : 'Refresh GPS'}
+            </Typography>
+          </View>
+        </TouchableOpacity>
+
+        <View className="flex-row items-center gap-2">
+          <View className="flex-1">
+            <TextInput 
+              placeholder="Search coaches or sports" 
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              leftIcon={<Ionicons name="search" size={18} color="#9CA3AF" />}
+            />
+          </View>
+          <TouchableOpacity
+            onPress={() => setShowAdvancedFilters((v) => !v)}
+            activeOpacity={0.85}
+            className={`px-3.5 py-3 rounded-2xl border flex-row items-center ${
+              showAdvancedFilters || selectedDate || (user?.role === 'parent' && selectedParticipantId !== 'self')
+                ? 'bg-[#FF5100] border-[#FF5100]'
+                : 'bg-[#F8FAFC] border-gray-200'
+            }`}
+          >
+            <Ionicons
+              name="options-outline"
+              size={18}
+              color={showAdvancedFilters || selectedDate || (user?.role === 'parent' && selectedParticipantId !== 'self') ? '#FFFFFF' : '#0F2C59'}
+            />
+            <Typography
+              variant="caption"
+              weight="bold"
+              className={`ml-1.5 text-xs ${
+                showAdvancedFilters || selectedDate || (user?.role === 'parent' && selectedParticipantId !== 'self')
+                  ? 'text-white'
+                  : 'text-[#0F2C59]'
+              }`}
+            >
+              Filters
+            </Typography>
+          </TouchableOpacity>
+        </View>
         
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-4">
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-3">
           {filters.map(filter => (
             <TouchableOpacity 
               key={filter}
-              className={`px-4 py-2 rounded-full mr-2 border ${
+              className={`px-4 py-1.5 rounded-full mr-2 border ${
                 activeFilter.toLowerCase() === filter.toLowerCase() 
-                  ? 'bg-secondary border-secondary' 
-                  : 'bg-transparent border-gray-300'
+                  ? 'bg-[#0F2C59] border-[#0F2C59]' 
+                  : 'bg-[#F8FAFC] border-gray-200'
               }`}
               onPress={() => setActiveFilter(filter)}
             >
-              <Typography variant="body2" color={activeFilter.toLowerCase() === filter.toLowerCase() ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold">
+              <Typography variant="body2" color={activeFilter.toLowerCase() === filter.toLowerCase() ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-xs">
                 {filter}
               </Typography>
             </TouchableOpacity>
           ))}
         </ScrollView>
+
+        {showAdvancedFilters && (
+          <View className="mt-3 pt-3 border-t border-gray-100">
+            {user?.role === 'parent' && (
+              <View className="mb-2.5">
+                <Typography variant="caption" color="muted" weight="bold" className="text-[10px] uppercase mb-1.5">
+                  Booking For
+                </Typography>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                  <TouchableOpacity
+                    onPress={() => setSelectedParticipantId('self')}
+                    className={`px-3 py-1 rounded-full mr-2 border ${selectedParticipantId === 'self' ? 'bg-[#FF5100] border-[#FF5100]' : 'bg-gray-50 border-gray-200'}`}
+                  >
+                    <Typography variant="caption" weight="bold" className={selectedParticipantId === 'self' ? 'text-white text-[11px]' : 'text-gray-700 text-[11px]'}>
+                      Myself
+                    </Typography>
+                  </TouchableOpacity>
+                  {childrenList.map((child: any) => {
+                    const cid = String(child._id || child.id);
+                    const isSel = selectedParticipantId === cid;
+                    return (
+                      <TouchableOpacity
+                        key={cid}
+                        onPress={() => setSelectedParticipantId(cid)}
+                        className={`px-3 py-1 rounded-full mr-2 border ${isSel ? 'bg-[#FF5100] border-[#FF5100]' : 'bg-gray-50 border-gray-200'}`}
+                      >
+                        <Typography variant="caption" weight="bold" className={isSel ? 'text-white text-[11px]' : 'text-gray-700 text-[11px]'}>
+                          {child.name || 'Child'}
+                        </Typography>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            )}
+
+            <Typography variant="caption" color="muted" weight="bold" className="text-[10px] uppercase mb-1.5">
+              Preferred Date &amp; Time
+            </Typography>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <TouchableOpacity
+                onPress={() => { setSelectedDate(''); setSelectedStartTime(''); }}
+                className={`px-3 py-1 rounded-full mr-2 border ${!selectedDate ? 'bg-emerald-600 border-emerald-600' : 'bg-gray-50 border-gray-200'}`}
+              >
+                <Typography variant="caption" weight="bold" className={!selectedDate ? 'text-white text-[11px]' : 'text-gray-700 text-[11px]'}>
+                  Any Date
+                </Typography>
+              </TouchableOpacity>
+              {dateFilterOptions.map((d) => {
+                const isSel = selectedDate === d.iso;
+                return (
+                  <TouchableOpacity
+                    key={d.iso}
+                    onPress={() => {
+                      setSelectedDate(d.iso);
+                      if (!isSel) setSelectedStartTime('');
+                    }}
+                    className={`px-3 py-1 rounded-full mr-2 border ${isSel ? 'bg-emerald-600 border-emerald-600' : 'bg-gray-50 border-gray-200'}`}
+                  >
+                    <Typography variant="caption" weight="bold" className={isSel ? 'text-white text-[11px]' : 'text-gray-700 text-[11px]'}>
+                      {d.label}
+                    </Typography>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {selectedDate ? (
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-2">
+                <TouchableOpacity
+                  onPress={() => setSelectedStartTime('')}
+                  className={`px-3 py-1 rounded-full mr-2 border ${!selectedStartTime ? 'bg-[#0F2C59] border-[#0F2C59]' : 'bg-gray-50 border-gray-200'}`}
+                >
+                  <Typography variant="caption" weight="bold" className={!selectedStartTime ? 'text-white text-[11px]' : 'text-gray-700 text-[11px]'}>
+                    Any Time
+                  </Typography>
+                </TouchableOpacity>
+                {timeFilterOptions.map((t) => {
+                  const isSel = selectedStartTime === t.value;
+                  return (
+                    <TouchableOpacity
+                      key={t.value}
+                      onPress={() => setSelectedStartTime(t.value)}
+                      className={`px-3 py-1 rounded-full mr-2 border ${isSel ? 'bg-[#0F2C59] border-[#0F2C59]' : 'bg-gray-50 border-gray-200'}`}
+                    >
+                      <Typography variant="caption" weight="bold" className={isSel ? 'text-white text-[11px]' : 'text-gray-700 text-[11px]'}>
+                        {t.label}
+                      </Typography>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+          </View>
+        )}
       </View>
 
       {isLoading || isRefetching ? (
@@ -256,6 +521,21 @@ export default function FindCoachScreen() {
         </View>
       ) : (
         <ScrollView showsVerticalScrollIndicator={false} className="flex-1 px-4 pt-4 pb-8">
+          {nearbyFallbackUsed && (
+            <View className="bg-[#EFF6FF] border border-[#BFDBFE] rounded-2xl px-4 py-3 mb-3 flex-row items-center shadow-xs">
+              <View className="w-8 h-8 rounded-full bg-[#DBEAFE] items-center justify-center mr-3">
+                <Ionicons name="compass-outline" size={18} color="#1D4ED8" />
+              </View>
+              <View className="flex-1">
+                <Typography variant="caption" weight="bold" className="text-[#1E3A8A] text-xs">
+                  Showing All Active Coaches
+                </Typography>
+                <Typography variant="caption" className="text-[#3B82F6] text-[11px] mt-0.5">
+                  No coaches with open slots matched within 5 km of {areaLabel}.
+                </Typography>
+              </View>
+            </View>
+          )}
           {filteredCoaches.map((coach: any) => {
             const prof = coach.profile || {};
             const stats = coach.stats || {};
@@ -301,6 +581,9 @@ export default function FindCoachScreen() {
                     sport: activeFilter !== 'All' ? activeFilter : undefined,
                     lat: coords ? String(coords.lat) : undefined,
                     lng: coords ? String(coords.lng) : undefined,
+                    date: selectedDate || undefined,
+                    startTime: selectedStartTime || undefined,
+                    participantId: (user?.role === 'parent' && selectedParticipantId !== 'self') ? selectedParticipantId : undefined,
                   }
                 })}
                 activeOpacity={0.8}

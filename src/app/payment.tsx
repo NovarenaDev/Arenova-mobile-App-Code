@@ -9,6 +9,7 @@ import { api, RAZORPAY_KEY_ID } from '@/services/api';
 import { queryClient } from '@/services/queryClient';
 import { useAuthStore, showThemedModal } from '@/store';
 import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
+import { inferIndianStateCode } from '@/utils/customerCommunities';
 import { calculateDistanceKm } from '@/utils/customerCommunities';
 
 export default function PaymentScreen() {
@@ -185,8 +186,17 @@ export default function PaymentScreen() {
   const [directCheckoutUnavailableMsg, setDirectCheckoutUnavailableMsg] = useState<string | null>(null);
   const [facilityConfirmed, setFacilityConfirmed] = useState(false);
 
+  const initialPinMatch = String(location || '').match(/\b\d{6}\b/);
+  const [billingAddr, setBillingAddr] = useState<string>(String(location || venueName || '12 Main Road').trim());
+  const [billingCity, setBillingCity] = useState<string>(String(venueCity || 'Hyderabad').trim());
+  const [billingStateCode, setBillingStateCode] = useState<string>(inferIndianStateCode(venueCity || location));
+  const [billingPin, setBillingPin] = useState<string>(initialPinMatch ? initialPinMatch[0] : '500001');
+
   React.useEffect(() => {
     if (!savedCommunityId || savedCommunityId.startsWith('comm_') || !coachId || !rawStartTime || occurrenceId || !lat || !lng) {
+      return;
+    }
+    if (!billingAddr.trim() || !billingCity.trim() || !/^\d{2}$/.test(billingStateCode.trim()) || !/^\d{6}$/.test(billingPin.trim())) {
       return;
     }
     let mounted = true;
@@ -201,15 +211,23 @@ export default function PaymentScreen() {
           startTime: rawStartTime,
           lat: Number(lat),
           lng: Number(lng),
+          billingPurpose: 'PERSONAL',
+          billingAddress: {
+            address: billingAddr.trim(),
+            city: billingCity.trim(),
+            stateCode: billingStateCode.trim(),
+            postalCode: billingPin.trim(),
+          },
         });
         const d = res.data?.data || res.data;
+        const pb = d?.priceBreakdown || d || {};
         if (mounted && d?.quoteToken) {
           setV3Quote({
             quoteToken: d.quoteToken,
-            coachingPaise: Number(d.coachingPaise ?? 0),
-            convenienceFeePaise: Number(d.convenienceFeePaise ?? 0),
-            platformGstPaise: Number(d.platformGstPaise ?? 0),
-            totalPayablePaise: Number(d.totalPayablePaise ?? 0),
+            coachingPaise: Number(pb.coachingPaise ?? d.coachingPaise ?? 0),
+            convenienceFeePaise: Number(pb.convenienceFeePaise ?? d.convenienceFeePaise ?? 0),
+            platformGstPaise: Number(pb.platformGstPaise ?? d.platformGstPaise ?? 0),
+            totalPayablePaise: Number(pb.totalPayablePaise ?? d.totalPayablePaise ?? d.amountPaise ?? 0),
             quoteExpiresAt: d.quoteExpiresAt,
           });
           setDirectCheckoutUnavailableMsg(null);
@@ -220,11 +238,13 @@ export default function PaymentScreen() {
         const code = err?.response?.data?.code || err?.response?.data?.errorCode || '';
         if (status === 503 || code === 'DIRECT_CHECKOUT_SANDBOX_ONLY' || code === 'DIRECT_SERVICING_DISABLED') {
           setDirectCheckoutUnavailableMsg("Online coaching payments aren't available yet.");
+        } else if (code === 'DIRECT_LIVE_INTAKE_RESTRICTED' || code === 'DIRECT_FACILITY_LOCATION_INVALID' || code === 'DIRECT_COMMUNITY_OUTSIDE_RADIUS') {
+          setDirectCheckoutUnavailableMsg(getFriendlyApiErrorMessage(err, 'Unable to prepare quote for this selection.'));
         }
       }
     })();
     return () => { mounted = false; };
-  }, [savedCommunityId, coachId, rawStartTime, occurrenceId, lat, lng, childId, coachSport, date]);
+  }, [savedCommunityId, coachId, rawStartTime, occurrenceId, lat, lng, childId, coachSport, date, billingAddr, billingCity, billingStateCode, billingPin]);
 
   React.useEffect(() => {
     if (!occurrenceId || (!holdInfo?.orderId && !holdInfo?.holdId)) return;
@@ -333,6 +353,13 @@ export default function PaymentScreen() {
           startTime: rawStartTime,
           lat: Number(lat),
           lng: Number(lng),
+          billingPurpose: 'PERSONAL',
+          billingAddress: {
+            address: billingAddr.trim(),
+            city: billingCity.trim(),
+            stateCode: billingStateCode.trim(),
+            postalCode: billingPin.trim(),
+          },
           quoteToken: v3Quote.quoteToken,
           facilityConfirmed: true,
           idempotencyKey,
@@ -1244,6 +1271,51 @@ export default function PaymentScreen() {
             </Typography>
           </View>
         </View>
+
+        {savedCommunityId && !savedCommunityId.startsWith('comm_') ? (
+          <View className="bg-white rounded-2xl p-4 mb-4 border border-gray-100 shadow-sm">
+            <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[13px] mb-2">
+              Personal Billing Address (for Tax Invoice)
+            </Typography>
+            <TextInput
+              label="Street Address"
+              value={billingAddr}
+              onChangeText={setBillingAddr}
+              placeholder="e.g. 25 Example Road"
+              className="mb-2"
+            />
+            <View className="flex-row gap-2">
+              <View className="flex-1">
+                <TextInput
+                  label="City"
+                  value={billingCity}
+                  onChangeText={setBillingCity}
+                  placeholder="Hyderabad"
+                />
+              </View>
+              <View style={{ width: 76 }}>
+                <TextInput
+                  label="State Code"
+                  value={billingStateCode}
+                  onChangeText={setBillingStateCode}
+                  maxLength={2}
+                  keyboardType="number-pad"
+                  placeholder="36"
+                />
+              </View>
+              <View style={{ width: 96 }}>
+                <TextInput
+                  label="PIN Code"
+                  value={billingPin}
+                  onChangeText={setBillingPin}
+                  maxLength={6}
+                  keyboardType="number-pad"
+                  placeholder="500018"
+                />
+              </View>
+            </View>
+          </View>
+        ) : null}
 
         {directCheckoutUnavailableMsg ? (
           <View className="bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-4 flex-row items-start">

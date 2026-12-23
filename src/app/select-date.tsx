@@ -63,7 +63,8 @@ export default function SelectDateScreen() {
     }
   }, [user, router]);
 
-  const today = new Date().toISOString().split('T')[0];
+  const nowLocal = new Date();
+  const today = `${nowLocal.getFullYear()}-${String(nowLocal.getMonth() + 1).padStart(2, '0')}-${String(nowLocal.getDate()).padStart(2, '0')}`;
   const [selectedDate, setSelectedDate] = useState(paramDate || today);
   const [selectedSlotId, setSelectedSlotId] = useState<string | null>(null);
   const [selectedCourtId, setSelectedCourtId] = useState<string | null>(null);
@@ -117,13 +118,17 @@ export default function SelectDateScreen() {
       : null
   );
 
+  const [v3AvailabilityError, setV3AvailabilityError] = useState<string | null>(null);
+
   useEffect(() => {
     let mounted = true;
     (async () => {
       try {
-        const { status } = await Location.getForegroundPermissionsAsync();
+        const { status } = await Location.requestForegroundPermissionsAsync();
         if (status === 'granted') {
-          const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Low });
+          const pos =
+            (await Location.getLastKnownPositionAsync().catch(() => null)) ||
+            (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null));
           if (mounted && pos?.coords) {
             setCoords({ lat: pos.coords.latitude, lng: pos.coords.longitude });
           }
@@ -312,16 +317,99 @@ export default function SelectDateScreen() {
     });
   }, []);
 
+  const effectiveV3Sport = (coachSport && coachSport.toLowerCase() !== 'sports')
+    ? coachSport
+    : (sportsList[0] || '');
+
+  const { data: v3RollingDays = [] } = useQuery({
+    queryKey: ['coachRollingV3Days', coachId, effectiveV3Sport, selectedPlayerId, coords?.lat, coords?.lng],
+    queryFn: async () => {
+      if (!coachId || !coords || !effectiveV3Sport) return [];
+      try {
+        setV3AvailabilityError(null);
+        const v3Params: any = {
+          lat: coords.lat,
+          lng: coords.lng,
+          sport: effectiveV3Sport,
+        };
+        if (selectedPlayerId && selectedPlayerId !== 'self') {
+          v3Params.participantId = selectedPlayerId;
+        }
+        const res = await api.get(`/v3/coaches/${coachId}/availability`, { params: v3Params });
+        const days = res.data?.data?.days || res.data?.days || [];
+        return Array.isArray(days) ? days : [];
+      } catch (err: any) {
+        const code = err?.response?.data?.code || err?.response?.data?.errorCode || '';
+        const msg = err?.response?.data?.message || '';
+        if (code === 'COACH_DISCOVERY_NOT_FOUND' || err?.response?.status === 404) {
+          setV3AvailabilityError('This coach has no bookable slots within 5 km of your current GPS (or is not yet live-eligible).');
+        } else if (msg) {
+          setV3AvailabilityError(msg);
+        }
+        return [];
+      }
+    },
+    enabled: !!coachId && !!coords && !!effectiveV3Sport,
+  });
+
+  useEffect(() => {
+    if (paramDate || !Array.isArray(v3RollingDays) || v3RollingDays.length === 0) return;
+    const currentDay = v3RollingDays.find((d: any) => (d?.date || d?.localDate) === selectedDate);
+    if (!currentDay || !Array.isArray(currentDay.slots) || currentDay.slots.length === 0) {
+      const firstOpenDay = v3RollingDays.find((d: any) => Array.isArray(d?.slots) && d.slots.length > 0);
+      const firstIso = firstOpenDay?.date || firstOpenDay?.localDate;
+      if (firstIso && firstIso !== selectedDate) {
+        setSelectedDate(firstIso);
+      }
+    }
+  }, [v3RollingDays, paramDate]);
+
   const { data: slotsResponse, isLoading: isLoadingSlots } = useQuery({
-    queryKey: ['coachSlots', coachId, selectedDate, coachSport, selectedPlayerId, coords?.lat, coords?.lng],
+    queryKey: ['coachSlots', coachId, selectedDate, effectiveV3Sport, selectedPlayerId, coords?.lat, coords?.lng, v3RollingDays.length],
     queryFn: async () => {
       if (!coachId || !selectedDate) return null;
-      if (coords && coachSport) {
+      if (Array.isArray(v3RollingDays) && v3RollingDays.length > 0) {
+        const matchedDay = v3RollingDays.find((d: any) => (d?.date || d?.localDate) === selectedDate);
+        const daySlots = Array.isArray(matchedDay?.slots) ? matchedDay.slots : [];
+        const extractHHmm = (iso?: string) => {
+          if (!iso) return '';
+          try {
+            return new Intl.DateTimeFormat('en-GB', {
+              timeZone: 'Asia/Kolkata',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false,
+            }).format(new Date(iso));
+          } catch {
+            return '';
+          }
+        };
+        return {
+          isV3: true,
+          data: daySlots.map((s: any, idx: number) => {
+            const st = s.startTime || s.start || extractHHmm(s.startAt);
+            const en = s.endTime || s.end || extractHHmm(s.endAt);
+            return {
+              _id: s.id || s.slotId || `v3_${selectedDate}_${st || idx}`,
+              id: s.id || s.slotId || `v3_${selectedDate}_${st || idx}`,
+              startTime: st,
+              endTime: en,
+              startAt: s.startAt,
+              endAt: s.endAt,
+              price: typeof s.pricePaise === 'number' ? Math.round(s.pricePaise / 100) : s.price,
+              pricePaise: s.pricePaise,
+              sport: effectiveV3Sport,
+              status: s.available === false ? 'unavailable' : 'available',
+            };
+          }),
+        };
+      }
+      if (coords && effectiveV3Sport) {
         try {
           const v3Params: any = {
             lat: coords.lat,
             lng: coords.lng,
-            sport: coachSport,
+            sport: effectiveV3Sport,
             date: selectedDate,
           };
           if (selectedPlayerId && selectedPlayerId !== 'self') {
@@ -343,7 +431,7 @@ export default function SelectDateScreen() {
                 endAt: s.endAt,
                 price: typeof s.pricePaise === 'number' ? Math.round(s.pricePaise / 100) : s.price,
                 pricePaise: s.pricePaise,
-                sport: coachSport,
+                sport: effectiveV3Sport,
                 status: s.available === false ? 'unavailable' : 'available',
               })),
             };
@@ -1054,6 +1142,10 @@ export default function SelectDateScreen() {
               <View className="flex-row gap-2">
                 {dateStrip.map((d) => {
                   const isSel = selectedDate === d.iso;
+                  const matchingV3Day = Array.isArray(v3RollingDays)
+                    ? v3RollingDays.find((vd: any) => (vd?.date || vd?.localDate) === d.iso)
+                    : null;
+                  const hasOpenSlots = Boolean(matchingV3Day && Array.isArray(matchingV3Day.slots) && matchingV3Day.slots.length > 0);
                   return (
                     <TouchableOpacity
                       key={d.iso}
@@ -1081,6 +1173,9 @@ export default function SelectDateScreen() {
                       >
                         {d.label}
                       </Typography>
+                      {hasOpenSlots && (
+                        <View className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1" />
+                      )}
                     </TouchableOpacity>
                   );
                 })}
@@ -1097,6 +1192,15 @@ export default function SelectDateScreen() {
                 </TouchableOpacity>
               </View>
             </ScrollView>
+
+            {v3AvailabilityError ? (
+              <View className="mt-2.5 p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex-row items-center">
+                <Ionicons name="information-circle-outline" size={15} color="#D97706" />
+                <Typography variant="caption" className="text-amber-800 text-[11px] ml-2 flex-1">
+                  {v3AvailabilityError}
+                </Typography>
+              </View>
+            ) : null}
           </View>
 
           {/* 5. Select Time Slot */}
