@@ -311,7 +311,18 @@ export default function BookingConfirmedScreen() {
                 title="View Booking Details" 
                 onPress={() => router.push({
                   pathname: '/session-summary',
-                  params: { id: bookingId, status: 'confirmed' }
+                  params: {
+                    id: bookingId,
+                    status: 'confirmed',
+                    coachName: coachName || '',
+                    studentName: studentName || '',
+                    coachSport: sport || '',
+                    sessionTitle: sessionTitle || '',
+                    date: date || '',
+                    time: time || '',
+                    location: location || '',
+                    price: amount || '',
+                  }
                 })}
               />
             </View>

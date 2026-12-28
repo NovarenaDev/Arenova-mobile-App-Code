@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore, showThemedModal } from '@/store';
 import { resolveSessionSport, resolveSessionTitle } from '@/utils/sessionFormatter';
+import { formatMinimalCoachLocation } from '@/utils/locationFormat';
 import * as Location from 'expo-location';
 import {
   CustomerCommunity,
@@ -38,10 +39,11 @@ export default function SelectDateScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, children: storeChildren } = useAuthStore();
-  const { coachId, sport: paramSport, date: paramDate, lat: paramLat, lng: paramLng, venueId: paramVenueId, venueName: paramVenueName, venueCity: paramVenueCity, venueAddress: paramVenueAddress } = useLocalSearchParams<{
+  const { coachId, sport: paramSport, date: paramDate, participantId: paramParticipantId, lat: paramLat, lng: paramLng, venueId: paramVenueId, venueName: paramVenueName, venueCity: paramVenueCity, venueAddress: paramVenueAddress } = useLocalSearchParams<{
     coachId?: string;
     sport?: string;
     date?: string;
+    participantId?: string;
     lat?: string;
     lng?: string;
     venueId?: string;
@@ -168,24 +170,9 @@ export default function SelectDateScreen() {
     ? coach.sports
     : [coach?.sport || 'Sports'];
   const coachSport = selectedSport || sportsList[0];
-  const coachLocation = (
-    (typeof coach?.location === 'string' && coach.location.trim()) ||
-    coach?.baseLocation?.address ||
-    coach?.baseLocation?.city ||
-    coach?.location?.address ||
-    coach?.location?.city ||
-    coach?.locations?.[0]?.address ||
-    coach?.locations?.[0]?.city ||
-    coach?.locations?.[0]?.name ||
-    coach?.address?.city ||
-    (typeof coach?.address === 'string' && coach.address.trim()) ||
-    coach?.city ||
-    coach?.profile?.location ||
-    coach?.profile?.city ||
-    paramVenueAddress ||
-    paramVenueCity ||
-    paramVenueName ||
-    ''
+  const coachLocation = formatMinimalCoachLocation(
+    coach,
+    paramVenueCity || paramVenueAddress || paramVenueName || ''
   );
 
   const { data: realVenuesData = [] } = useQuery({
@@ -275,32 +262,52 @@ export default function SelectDateScreen() {
   }, [sportsList.length]);
 
   const playersList = useMemo(() => {
+    const selfName = user?.name?.trim() || 'Myself';
+    const isSelfIncomplete = !user?.name?.trim();
     if (user?.role === 'parent') {
       const apiChildren = Array.isArray(childrenResponse) ? childrenResponse : [];
       const list = apiChildren.length > 0 ? apiChildren : (storeChildren || []);
-      return list.map((c: any) => ({
+      const selfEntry = {
+        id: 'self',
+        name: selfName,
+        age: isSelfIncomplete ? 'Complete profile' : 'Myself (Parent)',
+        isChild: false,
+        isSelf: true,
+        isIncomplete: isSelfIncomplete,
+      };
+      const childEntries = list.map((c: any) => ({
         id: c._id || c.id,
         name: c.name || 'Child',
-        age: c.age ? `Age: ${c.age} Years` : (c.sport || 'Player'),
+        age: c.age ? `Age: ${c.age} Years` : (c.sport || 'Child Player'),
         isChild: true,
+        isSelf: false,
+        isIncomplete: false,
       }));
+      return [selfEntry, ...childEntries];
     }
     return [{
-      id: user?.id || 'self',
-      name: user?.name || 'Myself',
-      age: 'Player Account',
+      id: 'self',
+      name: selfName,
+      age: isSelfIncomplete ? 'Complete profile' : 'Player Account',
       isChild: false,
+      isSelf: true,
+      isIncomplete: isSelfIncomplete,
     }];
   }, [user, childrenResponse, storeChildren]);
 
   useEffect(() => {
-    if (!selectedPlayerId && playersList.length > 0) {
-      setSelectedPlayerId(playersList[0].id);
+    if (playersList.length === 0) return;
+    if (!selectedPlayerId) {
+      const matched = paramParticipantId
+        ? playersList.find((p) => p.id === paramParticipantId)
+        : null;
+      const initialId = matched ? matched.id : playersList[0].id;
+      setSelectedPlayerId(initialId);
+      setSelectedPlayerIds([initialId]);
+    } else if (selectedPlayerIds.length === 0) {
+      setSelectedPlayerIds([selectedPlayerId]);
     }
-    if (selectedPlayerIds.length === 0 && playersList.length > 0) {
-      setSelectedPlayerIds([playersList[0].id]);
-    }
-  }, [playersList, selectedPlayerId]);
+  }, [playersList, selectedPlayerId, paramParticipantId]);
 
   const dateStrip = useMemo(() => {
     const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -321,23 +328,69 @@ export default function SelectDateScreen() {
     ? coachSport
     : (sportsList[0] || '');
 
+  const extractHHmm = (iso?: string) => {
+    if (!iso) return '';
+    try {
+      const formatted = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      }).format(new Date(iso));
+      return formatted.startsWith('24:') ? `00:${formatted.slice(3)}` : formatted;
+    } catch {
+      return '';
+    }
+  };
+
+  const normalizeV3SlotList = (rawList: any[], dateIso: string) =>
+    rawList.map((s: any, idx: number) => {
+      const st = s.startTime || s.start || extractHHmm(s.startAt);
+      const en = s.endTime || s.end || extractHHmm(s.endAt);
+      return {
+        _id: s.id || s.slotId || `v3_${dateIso}_${st || idx}`,
+        id: s.id || s.slotId || `v3_${dateIso}_${st || idx}`,
+        startTime: st,
+        endTime: en,
+        startAt: s.startAt,
+        endAt: s.endAt,
+        price: typeof s.pricePaise === 'number' ? Math.round(s.pricePaise / 100) : s.price,
+        pricePaise: s.pricePaise,
+        sport: s.sport || effectiveV3Sport,
+        status: s.available === false || s.bookable === false ? 'unavailable' : 'available',
+      };
+    });
+
+  const effectiveCoords = coords || (communities[0] ? { lat: communities[0].lat, lng: communities[0].lng } : null);
+
   const { data: v3RollingDays = [] } = useQuery({
-    queryKey: ['coachRollingV3Days', coachId, effectiveV3Sport, selectedPlayerId, coords?.lat, coords?.lng],
+    queryKey: ['coachRollingV3Days', coachId, effectiveV3Sport, selectedPlayerId, effectiveCoords?.lat, effectiveCoords?.lng],
     queryFn: async () => {
-      if (!coachId || !coords || !effectiveV3Sport) return [];
+      if (!coachId || !effectiveCoords || !effectiveV3Sport) return [];
       try {
         setV3AvailabilityError(null);
         const v3Params: any = {
-          lat: coords.lat,
-          lng: coords.lng,
+          lat: effectiveCoords.lat,
+          lng: effectiveCoords.lng,
           sport: effectiveV3Sport,
         };
         if (selectedPlayerId && selectedPlayerId !== 'self') {
           v3Params.participantId = selectedPlayerId;
         }
         const res = await api.get(`/v3/coaches/${coachId}/availability`, { params: v3Params });
-        const days = res.data?.data?.days || res.data?.days || [];
-        return Array.isArray(days) ? days : [];
+        const payload = res.data?.data || res.data || {};
+        const days = payload?.days || res.data?.days || [];
+        if (Array.isArray(days)) {
+          const totalOpen = days.reduce((sum: number, d: any) => {
+            const list = Array.isArray(d?.slots) ? d.slots : (Array.isArray(d?.ranges) ? d.ranges : []);
+            return sum + list.length;
+          }, 0);
+          if (totalOpen === 0) {
+            setV3AvailabilityError('No open slots found for this coach in the next 30 days. Ensure the coach has added availability for this sport, has an approved base within 5 km, and is approved for live bookings.');
+          }
+          return days;
+        }
+        return [];
       } catch (err: any) {
         const code = err?.response?.data?.code || err?.response?.data?.errorCode || '';
         const msg = err?.response?.data?.message || '';
@@ -349,14 +402,18 @@ export default function SelectDateScreen() {
         return [];
       }
     },
-    enabled: !!coachId && !!coords && !!effectiveV3Sport,
+    enabled: !!coachId && !!effectiveCoords && !!effectiveV3Sport,
   });
 
   useEffect(() => {
     if (paramDate || !Array.isArray(v3RollingDays) || v3RollingDays.length === 0) return;
     const currentDay = v3RollingDays.find((d: any) => (d?.date || d?.localDate) === selectedDate);
-    if (!currentDay || !Array.isArray(currentDay.slots) || currentDay.slots.length === 0) {
-      const firstOpenDay = v3RollingDays.find((d: any) => Array.isArray(d?.slots) && d.slots.length > 0);
+    const currentList = Array.isArray(currentDay?.slots) ? currentDay.slots : (Array.isArray(currentDay?.ranges) ? currentDay.ranges : []);
+    if (!currentDay || currentList.length === 0) {
+      const firstOpenDay = v3RollingDays.find((d: any) => {
+        const list = Array.isArray(d?.slots) ? d.slots : (Array.isArray(d?.ranges) ? d.ranges : []);
+        return list.length > 0;
+      });
       const firstIso = firstOpenDay?.date || firstOpenDay?.localDate;
       if (firstIso && firstIso !== selectedDate) {
         setSelectedDate(firstIso);
@@ -365,50 +422,24 @@ export default function SelectDateScreen() {
   }, [v3RollingDays, paramDate]);
 
   const { data: slotsResponse, isLoading: isLoadingSlots } = useQuery({
-    queryKey: ['coachSlots', coachId, selectedDate, effectiveV3Sport, selectedPlayerId, coords?.lat, coords?.lng, v3RollingDays.length],
+    queryKey: ['coachSlots', coachId, selectedDate, effectiveV3Sport, selectedPlayerId, effectiveCoords?.lat, effectiveCoords?.lng, v3RollingDays.length],
     queryFn: async () => {
       if (!coachId || !selectedDate) return null;
       if (Array.isArray(v3RollingDays) && v3RollingDays.length > 0) {
         const matchedDay = v3RollingDays.find((d: any) => (d?.date || d?.localDate) === selectedDate);
-        const daySlots = Array.isArray(matchedDay?.slots) ? matchedDay.slots : [];
-        const extractHHmm = (iso?: string) => {
-          if (!iso) return '';
-          try {
-            return new Intl.DateTimeFormat('en-GB', {
-              timeZone: 'Asia/Kolkata',
-              hour: '2-digit',
-              minute: '2-digit',
-              hour12: false,
-            }).format(new Date(iso));
-          } catch {
-            return '';
-          }
-        };
+        const daySlots = Array.isArray(matchedDay?.slots)
+          ? matchedDay.slots
+          : (Array.isArray(matchedDay?.ranges) ? matchedDay.ranges : []);
         return {
           isV3: true,
-          data: daySlots.map((s: any, idx: number) => {
-            const st = s.startTime || s.start || extractHHmm(s.startAt);
-            const en = s.endTime || s.end || extractHHmm(s.endAt);
-            return {
-              _id: s.id || s.slotId || `v3_${selectedDate}_${st || idx}`,
-              id: s.id || s.slotId || `v3_${selectedDate}_${st || idx}`,
-              startTime: st,
-              endTime: en,
-              startAt: s.startAt,
-              endAt: s.endAt,
-              price: typeof s.pricePaise === 'number' ? Math.round(s.pricePaise / 100) : s.price,
-              pricePaise: s.pricePaise,
-              sport: effectiveV3Sport,
-              status: s.available === false ? 'unavailable' : 'available',
-            };
-          }),
+          data: normalizeV3SlotList(daySlots, selectedDate),
         };
       }
-      if (coords && effectiveV3Sport) {
+      if (effectiveCoords && effectiveV3Sport) {
         try {
           const v3Params: any = {
-            lat: coords.lat,
-            lng: coords.lng,
+            lat: effectiveCoords.lat,
+            lng: effectiveCoords.lng,
             sport: effectiveV3Sport,
             date: selectedDate,
           };
@@ -416,24 +447,23 @@ export default function SelectDateScreen() {
             v3Params.participantId = selectedPlayerId;
           }
           const v3Res = await api.get(`/v3/coaches/${coachId}/availability`, { params: v3Params });
-          const days = v3Res.data?.data?.days || v3Res.data?.days;
+          const payload = v3Res.data?.data || v3Res.data || {};
+          const days = payload?.days || v3Res.data?.days;
           if (Array.isArray(days)) {
             const matchedDay = days.find((d: any) => (d?.date || d?.localDate) === selectedDate);
-            const daySlots = Array.isArray(matchedDay?.slots) ? matchedDay.slots : [];
+            const daySlots = Array.isArray(matchedDay?.slots)
+              ? matchedDay.slots
+              : (Array.isArray(matchedDay?.ranges) ? matchedDay.ranges : []);
             return {
               isV3: true,
-              data: daySlots.map((s: any, idx: number) => ({
-                _id: s.id || s.slotId || `v3_${selectedDate}_${s.startTime || idx}`,
-                id: s.id || s.slotId || `v3_${selectedDate}_${s.startTime || idx}`,
-                startTime: s.startTime,
-                endTime: s.endTime,
-                startAt: s.startAt,
-                endAt: s.endAt,
-                price: typeof s.pricePaise === 'number' ? Math.round(s.pricePaise / 100) : s.price,
-                pricePaise: s.pricePaise,
-                sport: effectiveV3Sport,
-                status: s.available === false ? 'unavailable' : 'available',
-              })),
+              data: normalizeV3SlotList(daySlots, selectedDate),
+            };
+          }
+          const flatSlots = payload?.slots || v3Res.data?.slots;
+          if (Array.isArray(flatSlots)) {
+            return {
+              isV3: true,
+              data: normalizeV3SlotList(flatSlots, selectedDate),
             };
           }
         } catch (errV3: any) {
@@ -573,13 +603,14 @@ export default function SelectDateScreen() {
   const selectedSlot: any = availableSlots.find(s => (s._id || s.id) === selectedSlotId);
   const isGroupSlot = selectedSlot ? Number(selectedSlot.capacity || 1) > 1 : false;
 
-  const activeSelectedIds = isGroupSlot && user?.role === 'parent'
-    ? (selectedPlayerIds.length > 0 ? selectedPlayerIds : (selectedPlayerId ? [selectedPlayerId] : []))
+  const activeSelectedIds = user?.role === 'parent'
+    ? (selectedPlayerIds.length > 0 ? selectedPlayerIds : (selectedPlayerId ? [selectedPlayerId] : (playersList[0]?.id ? [playersList[0].id] : [])))
     : (selectedPlayerId ? [selectedPlayerId] : (playersList[0]?.id ? [playersList[0].id] : []));
 
   const selectedPlayers = playersList.filter(p => activeSelectedIds.includes(p.id));
   const selectedPlayer = selectedPlayers[0] || playersList[0];
   const attendeeCount = Math.max(selectedPlayers.length, 1);
+  const isGroupBooking = isGroupSlot || attendeeCount > 1;
 
   const slotDerivedPrice = selectedSlot
     ? (selectedSlot.pricePerPerson ?? selectedSlot.price ?? (selectedSlot.pricePaise ? selectedSlot.pricePaise / 100 : undefined) ?? (selectedSlot.amountPaise ? selectedSlot.amountPaise / 100 : undefined))
@@ -601,12 +632,27 @@ export default function SelectDateScreen() {
     coach?.profile?.requestedGroupPricePerPerson ??
     0
   );
-  const unitFee = Number(slotDerivedPrice ?? (isGroupSlot && coachGroupPrice > 0 ? coachGroupPrice : coachIndividualPrice) ?? 0);
-  const displayFee = isGroupSlot ? unitFee * attendeeCount : unitFee;
+  const unitFee = Number(slotDerivedPrice ?? (isGroupBooking && coachGroupPrice > 0 ? coachGroupPrice : coachIndividualPrice) ?? 0);
+  const displayFee = isGroupBooking ? unitFee * attendeeCount : unitFee;
 
   const handleTogglePlayer = (playerId: string) => {
+    if (user?.role === 'parent') {
+      setSelectedPlayerIds((prev) => {
+        const current = prev.length > 0 ? prev : (selectedPlayerId ? [selectedPlayerId] : []);
+        const exists = current.includes(playerId);
+        let next: string[];
+        if (exists) {
+          // Keep at least one player selected
+          next = current.length > 1 ? current.filter((id) => id !== playerId) : current;
+        } else {
+          next = [...current, playerId];
+        }
+        setSelectedPlayerId(next[0] || playerId);
+        return next;
+      });
+      return;
+    }
     setSelectedPlayerId(playerId);
-    // PRD v1.0: Only one participant per booking
     setSelectedPlayerIds([playerId]);
   };
 
@@ -756,6 +802,20 @@ export default function SelectDateScreen() {
       Alert.alert('Select Player', 'Please select or add a player for this session.');
       return;
     }
+    if (selectedPlayers.some((p: any) => p.isSelf && p.isIncomplete)) {
+      Alert.alert(
+        'Complete Your Profile',
+        'Please add your name in your profile before booking a session for yourself.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Edit Profile',
+            onPress: () => router.push(user?.role === 'parent' ? '/(parent)/profile/edit' : '/(individual)/profile/edit' as any),
+          },
+        ]
+      );
+      return;
+    }
     if (!selectedDate) {
       Alert.alert('Select Date', 'Please select a date.');
       return;
@@ -780,10 +840,13 @@ export default function SelectDateScreen() {
     const finalTotal = displayFee;
     const timeFormatted = `${formatSlotTime(selectedSlot.startTime)} - ${formatSlotTime(selectedSlot.endTime)}`;
     const sessionTitle = resolveSessionTitle(selectedSlot, coach) || `${resolvedSport} Coaching`;
-    const childIdsParam = selectedPlayers.filter(p => p.isChild).map(p => p.id).join(',');
-    const studentNamesParam = selectedPlayers.map(p => p.name).join(', ') || user?.name || 'Player';
+    const childIdsList = selectedPlayers.filter(p => p.isChild).map(p => p.id);
+    const childIdsParam = childIdsList.join(',');
+    const includeSelfParam = selectedPlayers.some(p => p.isSelf) ? 'true' : 'false';
+    const studentNamesParam = selectedPlayers.map(p => p.isSelf ? `${p.name} (Myself)` : p.name).join(', ') || user?.name || 'Myself';
     const fullLocation = `${selectedCommunity.name}, ${selectedCommunity.address}, ${selectedCommunity.city}`;
-    const participantIdVal = selectedPlayer?.id || user?.id || '';
+    const firstSelectedChild = selectedPlayers.find(p => p.isChild);
+    const participantIdVal = firstSelectedChild ? firstSelectedChild.id : '';
 
     router.push({
       pathname: '/payment',
@@ -809,11 +872,12 @@ export default function SelectDateScreen() {
         communityBlockTower: selectedCommunity.blockTower || '',
         communityLandmark: selectedCommunity.landmark || '',
         communityInstructions: selectedCommunity.facilityInstructions || '',
-        childId: selectedPlayer?.isChild ? selectedPlayer.id : '',
+        childId: firstSelectedChild ? firstSelectedChild.id : '',
         childIds: childIdsParam,
-        attendeeCount: '1',
+        includeSelf: includeSelfParam,
+        attendeeCount: String(attendeeCount),
         unitPrice: String(unitFee),
-        sessionType: isGroupSlot ? 'group' : 'individual',
+        sessionType: isGroupBooking ? 'group' : 'individual',
         studentName: studentNamesParam,
         date: selectedDate,
         time: timeFormatted,
@@ -921,11 +985,25 @@ export default function SelectDateScreen() {
         <ScrollView showsVerticalScrollIndicator={false} className="flex-1 px-4 pt-3.5" contentContainerStyle={{ paddingBottom: Math.max(insets.bottom + 100, 120) }}>
           {/* 1. Select Player */}
           <View className="bg-white rounded-2xl p-3.5 mb-3 shadow-sm border border-gray-100">
-            <View className="flex-row items-center mb-2.5">
-              <Ionicons name="people-outline" size={17} color="#0F2C59" />
-              <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px] ml-1.5">
-                Select Player
-              </Typography>
+            <View className="flex-row items-center justify-between mb-2.5">
+              <View className="flex-row items-center">
+                <Ionicons name="people-outline" size={17} color="#0F2C59" />
+                <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px] ml-1.5">
+                  Select Player
+                </Typography>
+              </View>
+              {user?.role === 'parent' && (
+                <View className={`px-2 py-0.5 rounded-full ${attendeeCount > 1 ? 'bg-[#FFF0E6]' : 'bg-gray-100'}`}>
+                  <Typography
+                    variant="caption"
+                    weight="bold"
+                    className="font-outfit-bold text-[10px]"
+                    style={{ color: attendeeCount > 1 ? '#FF5100' : '#64748B' }}
+                  >
+                    {attendeeCount > 1 ? `${attendeeCount} Selected • Group` : 'Multi-select for Group'}
+                  </Typography>
+                </View>
+              )}
             </View>
             <ScrollView horizontal showsHorizontalScrollIndicator={false}>
               <View className="flex-row gap-2.5">
@@ -980,6 +1058,23 @@ export default function SelectDateScreen() {
                 )}
               </View>
             </ScrollView>
+            {selectedPlayers.some((p: any) => p.isSelf && p.isIncomplete) && (
+              <TouchableOpacity
+                onPress={() => router.push((user?.role === 'parent' ? '/(parent)/profile/edit' : '/(individual)/profile/edit') as any)}
+                activeOpacity={0.8}
+                className="mt-2.5 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 flex-row items-center justify-between"
+              >
+                <View className="flex-row items-center flex-1 mr-2">
+                  <Ionicons name="alert-circle-outline" size={16} color="#B45309" />
+                  <Typography variant="caption" className="font-outfit text-[11px] text-amber-800 ml-1.5 flex-1">
+                    Complete your profile name to book for yourself.
+                  </Typography>
+                </View>
+                <Typography variant="caption" weight="bold" className="font-outfit-bold text-[11px] text-[#FF5100]">
+                  Complete
+                </Typography>
+              </TouchableOpacity>
+            )}
           </View>
 
           {/* 2. Choose Sport (only shown if sport was not already chosen from Sports / Coach Profile) */}
@@ -1310,7 +1405,7 @@ export default function SelectDateScreen() {
                   <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-[14px]">
                     Coaching Fee
                   </Typography>
-                  {isGroupSlot && attendeeCount > 1 && unitFee > 0 ? (
+                  {isGroupBooking && attendeeCount > 1 && unitFee > 0 ? (
                     <Typography variant="caption" color="muted" className="font-outfit text-[10px]">
                       ₹{unitFee} × {attendeeCount} players (Group)
                     </Typography>
@@ -1326,7 +1421,7 @@ export default function SelectDateScreen() {
               <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold text-[16px]">
                 {displayFee > 0 ? (
                   <>
-                    ₹{displayFee} <Typography variant="caption" color="muted" className="font-outfit text-[12px]">{isGroupSlot && attendeeCount > 1 ? 'total' : '/ session'}</Typography>
+                    ₹{displayFee} <Typography variant="caption" color="muted" className="font-outfit text-[12px]">{isGroupBooking && attendeeCount > 1 ? 'total' : '/ session'}</Typography>
                   </>
                 ) : (
                   <Typography variant="caption" color="muted" className="font-outfit text-[12px]">Select a slot</Typography>
@@ -1407,115 +1502,241 @@ export default function SelectDateScreen() {
       <Modal
         visible={venueModalVisible}
         transparent
-        animationType="slide"
+        statusBarTranslucent
+        presentationStyle="overFullScreen"
+        animationType="fade"
         onRequestClose={() => setVenueModalVisible(false)}
       >
-        <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} className="flex-1 bg-black/50 justify-end">
-          <View className="bg-white rounded-t-3xl p-5 max-h-[88%]" style={{ paddingBottom: Math.max(insets.bottom + 16, 24) }}>
-            <View className="flex-row items-center justify-between mb-3">
-              <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold">
-                {editingCommunityId ? 'Edit Community' : 'Add Community Venue'}
-              </Typography>
-              <TouchableOpacity onPress={() => setVenueModalVisible(false)} className="p-1.5 bg-gray-100 rounded-full">
-                <Ionicons name="close" size={20} color="#0F2C59" />
-              </TouchableOpacity>
-            </View>
-            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
-              <TouchableOpacity
-                onPress={handleUseCurrentGpsForCommunity}
-                disabled={isLocatingComm}
-                className="flex-row items-center justify-center bg-[#FFF8F4] border border-[#FF5100] rounded-xl py-2.5 px-4 mb-3"
-              >
-                {isLocatingComm ? (
-                  <ActivityIndicator size="small" color="#FF5100" />
-                ) : (
-                  <>
-                    <Ionicons name="navigate" size={16} color="#FF5100" />
-                    <Typography variant="caption" weight="bold" className="font-outfit-bold text-[12px] ml-1.5" style={{ color: '#FF5100' }}>
-                      {commLat !== null && commLng !== null ? `GPS Pinned (${commLat.toFixed(4)}, ${commLng.toFixed(4)})` : 'Use Current GPS Location *'}
-                    </Typography>
-                  </>
-                )}
-              </TouchableOpacity>
-
-              <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold mb-1">Community Name *</Typography>
-              <TextInput
-                value={commName}
-                onChangeText={setCommName}
-                placeholder="e.g. My Home Avatar / Prestige Lakeside"
-                className="border border-gray-200 rounded-xl px-3.5 py-2.5 mb-2.5 font-outfit text-[13px] text-[#0B1E3D]"
-              />
-
-              <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold mb-1">Address *</Typography>
-              <TextInput
-                value={commAddress}
-                onChangeText={setCommAddress}
-                placeholder="Street, Area"
-                className="border border-gray-200 rounded-xl px-3.5 py-2.5 mb-2.5 font-outfit text-[13px] text-[#0B1E3D]"
-              />
-
-              <View className="flex-row gap-2.5 mb-2.5">
-                <View className="flex-1">
-                  <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold mb-1">City *</Typography>
-                  <TextInput
-                    value={commCity}
-                    onChangeText={setCommCity}
-                    placeholder="Hyderabad"
-                    className="border border-gray-200 rounded-xl px-3.5 py-2.5 font-outfit text-[13px] text-[#0B1E3D]"
-                  />
-                </View>
-                <View className="flex-1">
-                  <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold mb-1">Contact Number *</Typography>
-                  <TextInput
-                    value={commContact}
-                    onChangeText={setCommContact}
-                    keyboardType="phone-pad"
-                    placeholder="9876543210"
-                    className="border border-gray-200 rounded-xl px-3.5 py-2.5 font-outfit text-[13px] text-[#0B1E3D]"
-                  />
-                </View>
-              </View>
-
-              <View className="flex-row gap-2.5 mb-2.5">
-                <View className="flex-1">
-                  <Typography variant="caption" color="muted" weight="semibold" className="font-outfit-semibold mb-1">Block / Tower (Optional)</Typography>
-                  <TextInput
-                    value={commBlockTower}
-                    onChangeText={setCommBlockTower}
-                    placeholder="Tower B"
-                    className="border border-gray-200 rounded-xl px-3.5 py-2.5 font-outfit text-[13px] text-[#0B1E3D]"
-                  />
-                </View>
-                <View className="flex-1">
-                  <Typography variant="caption" color="muted" weight="semibold" className="font-outfit-semibold mb-1">Landmark (Optional)</Typography>
-                  <TextInput
-                    value={commLandmark}
-                    onChangeText={setCommLandmark}
-                    placeholder="Near Clubhouse"
-                    className="border border-gray-200 rounded-xl px-3.5 py-2.5 font-outfit text-[13px] text-[#0B1E3D]"
-                  />
-                </View>
-              </View>
-
-              <Typography variant="caption" color="muted" weight="semibold" className="font-outfit-semibold mb-1">Facility Instructions (Optional)</Typography>
-              <TextInput
-                value={commInstructions}
-                onChangeText={setCommInstructions}
-                placeholder="Gate entry code, court location, parking notes"
-                className="border border-gray-200 rounded-xl px-3.5 py-2.5 mb-4 font-outfit text-[13px] text-[#0B1E3D]"
-              />
-
-              <TouchableOpacity
-                onPress={handleSaveCommunity}
-                className="bg-[#FF5100] rounded-full py-3.5 items-center justify-center mb-2"
-              >
-                <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold">
-                  {editingCommunityId ? 'Save Changes' : 'Save & Select Community'}
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: 'rgba(15, 44, 89, 0.55)',
+            justifyContent: 'center',
+            paddingHorizontal: 16,
+            paddingTop: Math.max(insets.top, 20),
+            paddingBottom: Math.max(insets.bottom, 20),
+          }}
+        >
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+            style={{ width: '100%', maxHeight: '90%' }}
+          >
+            <View
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: 24,
+                padding: 20,
+                maxHeight: '100%',
+                shadowColor: '#000',
+                shadowOffset: { width: 0, height: 8 },
+                shadowOpacity: 0.2,
+                shadowRadius: 16,
+                elevation: 10,
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+                <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold">
+                  {editingCommunityId ? 'Edit Community' : 'Add Community Venue'}
                 </Typography>
-              </TouchableOpacity>
-            </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
+                <TouchableOpacity
+                  onPress={() => setVenueModalVisible(false)}
+                  style={{ padding: 6, backgroundColor: '#F3F4F6', borderRadius: 9999 }}
+                >
+                  <Ionicons name="close" size={20} color="#0F2C59" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView
+                showsVerticalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={{ paddingBottom: 8 }}
+              >
+                <TouchableOpacity
+                  onPress={handleUseCurrentGpsForCommunity}
+                  disabled={isLocatingComm}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor: '#FFF8F4',
+                    borderWidth: 1,
+                    borderColor: '#FF5100',
+                    borderRadius: 12,
+                    paddingVertical: 10,
+                    paddingHorizontal: 16,
+                    marginBottom: 14,
+                  }}
+                >
+                  {isLocatingComm ? (
+                    <ActivityIndicator size="small" color="#FF5100" />
+                  ) : (
+                    <>
+                      <Ionicons name="navigate" size={16} color="#FF5100" />
+                      <Typography variant="caption" weight="bold" className="font-outfit-bold text-[12px] ml-1.5" style={{ color: '#FF5100' }}>
+                        {commLat !== null && commLng !== null ? `GPS Pinned (${commLat.toFixed(4)}, ${commLng.toFixed(4)})` : 'Use Current GPS Location *'}
+                      </Typography>
+                    </>
+                  )}
+                </TouchableOpacity>
+
+                <Typography variant="caption" color="secondary" weight="semibold" style={{ marginBottom: 4 }}>
+                  Community Name *
+                </Typography>
+                <TextInput
+                  value={commName}
+                  onChangeText={setCommName}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#E5E7EB',
+                    borderRadius: 12,
+                    paddingHorizontal: 14,
+                    paddingVertical: 10,
+                    marginBottom: 10,
+                    fontSize: 13,
+                    color: '#0B1E3D',
+                    backgroundColor: '#FFFFFF',
+                  }}
+                />
+
+                <Typography variant="caption" color="secondary" weight="semibold" style={{ marginBottom: 4 }}>
+                  Address *
+                </Typography>
+                <TextInput
+                  value={commAddress}
+                  onChangeText={setCommAddress}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#E5E7EB',
+                    borderRadius: 12,
+                    paddingHorizontal: 14,
+                    paddingVertical: 10,
+                    marginBottom: 10,
+                    fontSize: 13,
+                    color: '#0B1E3D',
+                    backgroundColor: '#FFFFFF',
+                  }}
+                />
+
+                <View style={{ flexDirection: 'row', gap: 10, marginBottom: 10 }}>
+                  <View style={{ flex: 1 }}>
+                    <Typography variant="caption" color="secondary" weight="semibold" style={{ marginBottom: 4 }}>
+                      City *
+                    </Typography>
+                    <TextInput
+                      value={commCity}
+                      onChangeText={setCommCity}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#E5E7EB',
+                        borderRadius: 12,
+                        paddingHorizontal: 14,
+                        paddingVertical: 10,
+                        fontSize: 13,
+                        color: '#0B1E3D',
+                        backgroundColor: '#FFFFFF',
+                      }}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Typography variant="caption" color="secondary" weight="semibold" style={{ marginBottom: 4 }}>
+                      Contact Number *
+                    </Typography>
+                    <TextInput
+                      value={commContact}
+                      onChangeText={setCommContact}
+                      keyboardType="phone-pad"
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#E5E7EB',
+                        borderRadius: 12,
+                        paddingHorizontal: 14,
+                        paddingVertical: 10,
+                        fontSize: 13,
+                        color: '#0B1E3D',
+                        backgroundColor: '#FFFFFF',
+                      }}
+                    />
+                  </View>
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 10, marginBottom: 10 }}>
+                  <View style={{ flex: 1 }}>
+                    <Typography variant="caption" color="muted" weight="semibold" style={{ marginBottom: 4 }}>
+                      Block / Tower (Optional)
+                    </Typography>
+                    <TextInput
+                      value={commBlockTower}
+                      onChangeText={setCommBlockTower}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#E5E7EB',
+                        borderRadius: 12,
+                        paddingHorizontal: 14,
+                        paddingVertical: 10,
+                        fontSize: 13,
+                        color: '#0B1E3D',
+                        backgroundColor: '#FFFFFF',
+                      }}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Typography variant="caption" color="muted" weight="semibold" style={{ marginBottom: 4 }}>
+                      Landmark (Optional)
+                    </Typography>
+                    <TextInput
+                      value={commLandmark}
+                      onChangeText={setCommLandmark}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: '#E5E7EB',
+                        borderRadius: 12,
+                        paddingHorizontal: 14,
+                        paddingVertical: 10,
+                        fontSize: 13,
+                        color: '#0B1E3D',
+                        backgroundColor: '#FFFFFF',
+                      }}
+                    />
+                  </View>
+                </View>
+
+                <Typography variant="caption" color="muted" weight="semibold" style={{ marginBottom: 4 }}>
+                  Facility Instructions (Optional)
+                </Typography>
+                <TextInput
+                  value={commInstructions}
+                  onChangeText={setCommInstructions}
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#E5E7EB',
+                    borderRadius: 12,
+                    paddingHorizontal: 14,
+                    paddingVertical: 10,
+                    marginBottom: 16,
+                    fontSize: 13,
+                    color: '#0B1E3D',
+                    backgroundColor: '#FFFFFF',
+                  }}
+                />
+
+                <TouchableOpacity
+                  onPress={handleSaveCommunity}
+                  style={{
+                    backgroundColor: '#FF5100',
+                    borderRadius: 9999,
+                    paddingVertical: 14,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold">
+                    {editingCommunityId ? 'Save Changes' : 'Save & Select Community'}
+                  </Typography>
+                </TouchableOpacity>
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
+        </View>
       </Modal>
     </View>
   );

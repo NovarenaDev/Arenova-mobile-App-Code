@@ -12,11 +12,20 @@ export const formatSingleTime = (t: string | Date | number | undefined | null): 
   if (s.includes('T')) {
     const d = new Date(s);
     if (!isNaN(d.getTime())) {
-      const h = d.getHours();
-      const m = d.getMinutes();
-      const ampm = h >= 12 ? 'PM' : 'AM';
-      const dispH = h % 12 || 12;
-      return `${dispH}:${m < 10 ? '0' + m : m} ${ampm}`;
+      try {
+        return new Intl.DateTimeFormat('en-US', {
+          timeZone: 'Asia/Kolkata',
+          hour: 'numeric',
+          minute: '2-digit',
+          hour12: true,
+        }).format(d);
+      } catch {
+        const h = d.getHours();
+        const m = d.getMinutes();
+        const ampm = h >= 12 ? 'PM' : 'AM';
+        const dispH = h % 12 || 12;
+        return `${dispH}:${m < 10 ? '0' + m : m} ${ampm}`;
+      }
     }
   }
 
@@ -75,8 +84,10 @@ export const resolveSessionTime = (session: any): string => {
   }
 
   const rawStart = 
+    session.startAt ||
     session.startTime || 
     session.start_time || 
+    session.slot?.startAt ||
     session.slot?.startTime || 
     session.slot?.start_time || 
     session.schedule?.startTime || 
@@ -87,8 +98,10 @@ export const resolveSessionTime = (session: any): string => {
     (session.time && session.time !== 'Scheduled Time' && session.time !== 'Time TBD' ? session.time : null);
 
   const rawEnd = 
+    session.endAt ||
     session.endTime || 
     session.end_time || 
+    session.slot?.endAt ||
     session.slot?.endTime || 
     session.slot?.end_time || 
     session.schedule?.endTime || 
@@ -300,6 +313,14 @@ export const resolveSessionLocation = (session: any, coachUser?: any): string =>
     return coachUser?.location || 'Training Venue';
   }
 
+  const comm = session.community;
+  if (comm && typeof comm === 'object') {
+    const commParts = [comm.name, comm.blockTower, comm.address, comm.city].filter(
+      (p) => typeof p === 'string' && p.trim()
+    );
+    if (commParts.length > 0) return commParts.slice(0, 3).join(', ');
+  }
+
   const loc = session.location;
   if (
     typeof loc === 'string' && 
@@ -369,9 +390,12 @@ export const resolveSessionLocation = (session: any, coachUser?: any): string =>
 export const resolveStudentName = (session: any): string => {
   if (!session) return 'Student';
   return (
+    session.participantName ||
     session.studentName ||
     session.childName ||
     session.playerName ||
+    session.customerName ||
+    session.payerName ||
     session.student?.name ||
     session.child?.name ||
     session.player?.name ||
@@ -487,8 +511,36 @@ export const getSessionTimingInfo = (session: any): SessionTimingInfo => {
     };
   }
 
+  // 0. If authoritative UTC ISO timestamps (startAt / endAt) are present, use them directly
+  if (session.startAt) {
+    const parsedStart = new Date(session.startAt);
+    if (!isNaN(parsedStart.getTime())) {
+      startDateTime = parsedStart;
+      if (session.endAt) {
+        const parsedEnd = new Date(session.endAt);
+        if (!isNaN(parsedEnd.getTime())) {
+          endDateTime = parsedEnd;
+        }
+      }
+      if (!endDateTime) {
+        endDateTime = new Date(startDateTime.getTime() + 60 * 60 * 1000);
+      }
+      const minutesUntilStart = Math.round((startDateTime.getTime() - now.getTime()) / 60000);
+      const isWithinStartWindow = minutesUntilStart <= 15 && now.getTime() < endDateTime.getTime();
+      const isOver = now.getTime() > endDateTime.getTime();
+      let timingLabel = '';
+      if (isOver) timingLabel = 'Session Ended';
+      else if (minutesUntilStart <= 0) timingLabel = 'Starting Now';
+      else if (minutesUntilStart <= 60) timingLabel = `Starts in ${minutesUntilStart}m`;
+      else if (minutesUntilStart < 1440) timingLabel = `Starts in ${Math.round(minutesUntilStart / 60)}h`;
+      else timingLabel = `In ${Math.round(minutesUntilStart / 1440)}d`;
+      return { startDateTime, endDateTime, minutesUntilStart, isWithinStartWindow, isOver, timingLabel };
+    }
+  }
+
   // 1. Resolve date
   const rawDate = 
+    session.localDate ||
     session.slot?.date || 
     session.date || 
     session.slotDate || 

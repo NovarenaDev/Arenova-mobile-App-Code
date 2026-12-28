@@ -5,7 +5,7 @@
 
 const ERROR_CODE_MESSAGES: Record<string, string> = {
   // Checkout & Payment (400 / 403 / 409 / 503)
-  CHECKOUT_SEAT_UNAVAILABLE: 'This slot or seat is no longer available. Please refresh slots and choose another.',
+  CHECKOUT_SEAT_UNAVAILABLE: 'This slot is temporarily held from a recent payment attempt (holds last up to 5 minutes). Please try again once the hold expires, or choose another time.',
   CHECKOUT_CUTOFF: 'Bookings close 1 hour before the session starts.',
   CHECKOUT_COACH_ASSIGNED: 'A coach assignment changed for this slot. Please refresh and try again.',
   CHECKOUT_SESSION_CHANGED: 'Session details have changed. Please refresh the slot before proceeding.',
@@ -37,7 +37,7 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
   INVALID_SCHEDULE_INPUT: 'Please select a valid date and time.',
   DIRECT_QUOTE_STALE: 'This price quote has expired or changed. Refreshing the latest quote.',
   COACH_DISCOVERY_NOT_FOUND: 'This coach is no longer available in your area.',
-  COACHING_SLOT_UNAVAILABLE: 'This time slot is no longer available. Please choose another time.',
+  COACHING_SLOT_UNAVAILABLE: 'This slot is temporarily held from a recent payment attempt (holds last up to 5 minutes). Please try again once the hold expires, or choose another time.',
   DIRECT_FACILITY_BLOCKED: 'This saved community is currently restricted. Please choose another community or contact support.',
   DIRECT_FACILITY_LOCATION_INVALID: 'Please check the community address, map pin, and state code.',
   DIRECT_COMMUNITY_OUTSIDE_RADIUS: 'This community is outside the coach’s 5 km service area. Please select another community or coach.',
@@ -49,6 +49,7 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
   DIRECT_SESSION_CODE_ATTEMPTS_EXHAUSTED: 'Too many invalid code attempts. Please contact support.',
   DIRECT_SESSION_MINIMUM_DURATION: 'Session cannot be completed before 48 minutes have elapsed.',
   DIRECT_BANK_UNVERIFIED: 'Please verify your bank account before requesting a withdrawal.',
+  DIRECT_COACH_FINANCIAL_INELIGIBLE: 'This coach is not yet approved for online bookings. Please select another coach.',
   DIRECT_WITHDRAWAL_ACTIVE: 'You already have an active withdrawal request in progress.',
   COACH_AGREEMENT_CHANGED: 'The coach agreement has been updated. Please review and accept the latest terms.',
   AVAILABILITY_REVISION_CONFLICT: 'Availability was updated elsewhere. Please reload your calendar and try again.',
@@ -166,11 +167,21 @@ export function getFriendlyApiErrorMessage(err: any, fallback = 'Something went 
   }
 
   if (typeof serverMessage === 'string' && serverMessage.trim().length > 0) {
-    return serverMessage;
+    const trimmed = serverMessage.trim();
+    const looksLikeRawRouteOrInternal =
+      /\/api\//i.test(trimmed) ||
+      /^Route\s+.*not\s+found$/i.test(trimmed) ||
+      /\bv[234]\b/i.test(trimmed);
+    if (!looksLikeRawRouteOrInternal) {
+      return trimmed;
+    }
   }
 
   if (typeof err?.message === 'string' && err.message.trim().length > 0) {
-    return err.message;
+    const trimmedErr = err.message.trim();
+    if (!/\/api\//i.test(trimmedErr) && !/^Request failed with status code/i.test(trimmedErr)) {
+      return trimmedErr;
+    }
   }
 
   return fallback;

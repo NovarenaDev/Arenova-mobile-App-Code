@@ -9,6 +9,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, Image, ScrollView, Share, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { loadCustomerCommunities, CustomerCommunity } from '@/utils/customerCommunities';
+import { formatMinimalCoachLocation } from '@/utils/locationFormat';
 
 interface CoachProfile {
   _id: string;
@@ -210,16 +211,7 @@ export default function PublicCoachProfileScreen() {
     stats.studentsTrained ?? stats.completedSessions ?? stats.totalSessions ?? 0
   );
 
-  const rawAddr = coach.address || prof.address || coach.location || prof.location || (coach as any).baseLocation || prof.baseLocation;
-  const parsedAddr = (() => {
-    if (!rawAddr) return {};
-    if (typeof rawAddr === 'string') {
-      try { return JSON.parse(rawAddr); } catch { return { city: rawAddr }; }
-    }
-    return rawAddr;
-  })();
-
-  const city = coach.city || prof.city || parsedAddr.city || parsedAddr.name || (typeof coach.location === 'string' ? coach.location : '') || 'Location not specified';
+  const city = formatMinimalCoachLocation(coach, 'Location not specified');
   const bio = coach.bio || coach.description || prof.bio || prof.description || `Verified ${coachSport} coach on Arenova.`;
 
   const certifications: string[] = Array.isArray(coach.certifications || prof.certifications) ? (coach.certifications || prof.certifications).filter(Boolean) : [];

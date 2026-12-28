@@ -400,6 +400,8 @@ export default function CoachActivityScreen() {
     const sessionTitle = resolveSessionTitle(session, coachUser);
     const sportTitle = resolveSessionSport(session, coachUser);
     const dateFormatted = resolveSessionDate(
+      session.localDate ||
+      session.startAt ||
       session.slot?.date || 
       session.date || 
       session.slotDate || 
@@ -410,7 +412,12 @@ export default function CoachActivityScreen() {
     const timeFormatted = resolveSessionTime(session);
     const locationName = resolveSessionLocation(session, coachUser);
 
+    const v3CoachingInr = typeof session.coachingPaise === 'number'
+      ? Math.round(session.coachingPaise / 100)
+      : (typeof session.amountPaise === 'number' ? Math.round(session.amountPaise / 100) : 0);
+
     const numericPrice = 
+      v3CoachingInr ||
       session.amountInr || 
       session.amount || 
       session.slot?.pricePerPerson || 

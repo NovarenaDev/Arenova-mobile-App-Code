@@ -7,6 +7,7 @@ import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore, showThemedModal } from '@/store';
+import { formatMinimalCoachLocation } from '@/utils/locationFormat';
 import * as Location from 'expo-location';
 
 interface CoachItem {
@@ -229,7 +230,7 @@ export default function FindCoachScreen() {
                   const cid = String(c?.id || c?._id || '');
                   if (cid && !seenIds.has(cid)) {
                     seenIds.add(cid);
-                    mergedV3.push(c);
+                    mergedV3.push({ ...c, _fromV3: true });
                   }
                 }
               }
@@ -560,33 +561,44 @@ export default function FindCoachScreen() {
             const reviewsCount = Number(coach.reviewsCount ?? coach.totalRatings ?? prof.reviewsCount ?? prof.totalRatings ?? coach.reviews ?? 0);
             const expNum = Number(coach.experience ?? prof.experience ?? stats.experience ?? 0);
             const experienceDisplay = coach.exp || prof.exp || (expNum > 0 ? `${expNum} Yrs Exp` : 'Coach');
-            const rawAddr = coach.address || prof.address || coach.location || prof.location;
-            const parsedCity = typeof rawAddr === 'string'
-              ? (() => { try { return JSON.parse(rawAddr)?.city || rawAddr; } catch { return rawAddr; } })()
-              : (rawAddr?.city || rawAddr?.name || '');
-            const city = coach.city || prof.city || parsedCity || '';
+            const city = formatMinimalCoachLocation(coach);
             const price = Number(
               (typeof coach.pricePaise === 'number' ? Math.round(coach.pricePaise / 100) : undefined) ??
               coach.individualPrice ?? coach.pricePerSession ?? coach.fee ?? coach.requestedIndividualPrice ??
               prof.individualPrice ?? prof.pricePerSession ?? prof.fee ?? prof.requestedIndividualPrice ?? 0
             );
+            const finStatus = String(coach.financialEligibilityStatus || prof.financialEligibilityStatus || '').toUpperCase();
+            const isNotLiveYet = (Boolean(finStatus) && finStatus !== 'ELIGIBLE_LIVE') || (Boolean(coords) && !coach._fromV3);
 
             return (
               <TouchableOpacity 
                 key={coachId}
-                onPress={() => router.push({
-                  pathname: '/coach-profile',
-                  params: {
-                    id: coachId,
-                    sport: activeFilter !== 'All' ? activeFilter : undefined,
-                    lat: coords ? String(coords.lat) : undefined,
-                    lng: coords ? String(coords.lng) : undefined,
-                    date: selectedDate || undefined,
-                    startTime: selectedStartTime || undefined,
-                    participantId: (user?.role === 'parent' && selectedParticipantId !== 'self') ? selectedParticipantId : undefined,
+                onPress={() => {
+                  if (isNotLiveYet) {
+                    showThemedModal({
+                      title: 'Coach Not Live Yet',
+                      message: 'This coach is not yet approved for online bookings. Please select another coach.',
+                      variant: 'warning',
+                      iconName: 'time-outline',
+                      confirmText: 'OK',
+                    });
+                    return;
                   }
-                })}
-                activeOpacity={0.8}
+                  router.push({
+                    pathname: '/coach-profile',
+                    params: {
+                      id: coachId,
+                      sport: activeFilter !== 'All' ? activeFilter : undefined,
+                      lat: coords ? String(coords.lat) : undefined,
+                      lng: coords ? String(coords.lng) : undefined,
+                      date: selectedDate || undefined,
+                      startTime: selectedStartTime || undefined,
+                      participantId: (user?.role === 'parent' && selectedParticipantId !== 'self') ? selectedParticipantId : undefined,
+                    }
+                  });
+                }}
+                activeOpacity={isNotLiveYet ? 0.95 : 0.8}
+                style={isNotLiveYet ? { opacity: 0.55, backgroundColor: '#F8FAFC' } : undefined}
                 className="bg-white rounded-2xl p-4 mb-4 shadow-sm border border-gray-100 flex-row"
               >
                 <View className="w-20 h-20 rounded-xl bg-[#F5E6D3] mr-4 items-center justify-center shadow-sm overflow-hidden">
@@ -634,7 +646,13 @@ export default function FindCoachScreen() {
                     <Typography variant="caption" color="muted" className="font-outfit">
                       {experienceDisplay}
                     </Typography>
-                    {price > 0 ? (
+                    {isNotLiveYet ? (
+                      <View className="bg-gray-200 px-2.5 py-0.5 rounded-md">
+                        <Typography variant="caption" color="muted" weight="bold" className="font-outfit-bold text-[10px]">
+                          Not Live Yet
+                        </Typography>
+                      </View>
+                    ) : price > 0 ? (
                       <View className="bg-orange-100 px-2.5 py-0.5 rounded-md">
                         <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-[11px]">
                           ₹{price} / session

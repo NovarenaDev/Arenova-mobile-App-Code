@@ -173,146 +173,196 @@ export default function AddChildScreen() {
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-[#EEF3F9]">
-      <View style={{ paddingHorizontal: 16, paddingVertical: 16, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#ffffff', borderBottomWidth: 1, borderBottomColor: '#f3f4f6', zIndex: 10 }}>
-        <TouchableOpacity onPress={() => router.back()} style={{ padding: 8, marginLeft: -8 }}>
-          <Ionicons name="arrow-back" size={24} color="#0F2C59" />
+    <SafeAreaView edges={['top', 'left', 'right']} style={{ flex: 1, backgroundColor: '#EEF3F9' }}>
+      <View
+        style={{
+          paddingHorizontal: 16,
+          paddingVertical: 14,
+          flexDirection: 'row',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          backgroundColor: '#FFFFFF',
+          borderBottomWidth: 1,
+          borderBottomColor: '#E5E7EB',
+        }}
+      >
+        <TouchableOpacity
+          onPress={() => router.back()}
+          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          style={{
+            width: 38,
+            height: 38,
+            borderRadius: 19,
+            backgroundColor: '#F3F4F6',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Ionicons name="arrow-back" size={20} color="#0F2C59" />
         </TouchableOpacity>
-        <Typography variant="h2" color="secondary" weight="bold" className="font-outfit-bold">
-          {isEdit ? 'Edit Child Profile' : 'Add Child Profile'}
+        <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold">
+          {isEdit ? 'Edit Player Profile' : 'Add Player Profile'}
         </Typography>
-        <View style={{ width: 40 }} />
+        <View style={{ width: 38 }} />
       </View>
 
-      <KeyboardAvoidingView 
+      <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={{ flex: 1 }}
       >
-        <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={{ flex: 1, paddingHorizontal: 16, paddingTop: 24 }} contentContainerStyle={{ flexGrow: 1, paddingBottom: Math.max(insets.bottom + 80, 100) }}>
-          
-          <View style={{ alignItems: 'center', marginBottom: 24 }}>
-            <TouchableOpacity 
-              style={{ width: 96, height: 96, borderRadius: 48, backgroundColor: '#FFEAE0', borderWidth: 2, borderStyle: 'dashed', borderColor: '#FF5100', alignItems: 'center', justifyContent: 'center', marginBottom: 8, overflow: 'hidden' }}
-              activeOpacity={0.7}
-            >
-              <Ionicons name="camera-outline" size={32} color="#FF5100" />
-              <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold mt-1 text-[11px]">Upload Photo</Typography>
-            </TouchableOpacity>
-          </View>
-
-          <View style={{ gap: 16, marginBottom: 24 }}>
-            <TextInput 
-              label="Child's Name"
-              placeholder="Enter full name"
-              value={name}
-              onChangeText={setName}
-              error={errors.name}
-            />
-
-            <View style={{ marginBottom: 8 }}>
-              <Typography variant="caption" color="secondary" weight="bold" className="mb-2 ml-1 font-outfit-bold text-gray-500 uppercase tracking-wider">
-                Gender
-              </Typography>
-              <View style={{ flexDirection: 'row', gap: 12 }}>
-                <TouchableOpacity 
-                  onPress={() => setGender('Male')}
-                  activeOpacity={0.8}
-                  style={{
-                    flex: 1,
-                    paddingVertical: 12,
-                    borderRadius: 9999,
-                    borderWidth: 2,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: gender === 'Male' ? '#FF5100' : '#ffffff',
-                    borderColor: gender === 'Male' ? '#FF5100' : '#e5e7eb'
-                  }}
-                >
-                  <Typography color={gender === 'Male' ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-sm">
-                    Male
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 18, paddingBottom: 32 }}
+        >
+          <View
+            style={{
+              backgroundColor: '#FFFFFF',
+              borderRadius: 20,
+              padding: 18,
+              borderWidth: 1,
+              borderColor: '#E5E7EB',
+              shadowColor: '#0F2C59',
+              shadowOffset: { width: 0, height: 2 },
+              shadowOpacity: 0.05,
+              shadowRadius: 8,
+              elevation: 2,
+            }}
+          >
+            <View style={{ alignItems: 'center', marginBottom: 18 }}>
+              <View
+                style={{
+                  width: 64,
+                  height: 64,
+                  borderRadius: 32,
+                  backgroundColor: '#FFF0E6',
+                  borderWidth: 1.5,
+                  borderColor: '#FFD6BF',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {name.trim() ? (
+                  <Typography variant="h2" color="primary" weight="bold" className="font-outfit-bold">
+                    {name.trim().charAt(0).toUpperCase()}
                   </Typography>
-                </TouchableOpacity>
-                <TouchableOpacity 
-                  onPress={() => setGender('Female')}
-                  activeOpacity={0.8}
-                  style={{
-                    flex: 1,
-                    paddingVertical: 12,
-                    borderRadius: 9999,
-                    borderWidth: 2,
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    backgroundColor: gender === 'Female' ? '#FF5100' : '#ffffff',
-                    borderColor: gender === 'Female' ? '#FF5100' : '#e5e7eb'
-                  }}
-                >
-                  <Typography color={gender === 'Female' ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-sm">
-                    Female
-                  </Typography>
-                </TouchableOpacity>
+                ) : (
+                  <Ionicons name="person-add-outline" size={26} color="#FF5100" />
+                )}
               </View>
             </View>
-            
-            <TextInput 
-              label="Age"
-              placeholder="Enter age" 
-              keyboardType="numeric" 
-              value={age}
-              onChangeText={setAge}
-              error={errors.age}
-            />
 
-            <View style={{ marginBottom: 8 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
-                <Typography variant="caption" color="secondary" weight="bold" className="ml-1 font-outfit-bold text-gray-500 uppercase tracking-wider">
-                  Sport Interest
+            <View style={{ gap: 14 }}>
+              <TextInput
+                label="Player Name"
+                value={name}
+                onChangeText={setName}
+                error={errors.name}
+              />
+
+              <View>
+                <Typography variant="caption" color="secondary" weight="bold" className="mb-2 ml-1 font-outfit-bold text-gray-500 uppercase tracking-wider">
+                  Gender
                 </Typography>
-                {coachSport ? (
-                  <View style={{ backgroundColor: '#fff7ed', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: '#ffedd5' }}>
-                    <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-[10px]">
-                      Coach's Sport: {coachSport}
+                <View style={{ flexDirection: 'row', gap: 12 }}>
+                  <TouchableOpacity
+                    onPress={() => setGender('Male')}
+                    activeOpacity={0.8}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 12,
+                      borderRadius: 14,
+                      borderWidth: 1.5,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: gender === 'Male' ? '#FF5100' : '#FFFFFF',
+                      borderColor: gender === 'Male' ? '#FF5100' : '#E5E7EB',
+                    }}
+                  >
+                    <Typography color={gender === 'Male' ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-sm">
+                      Male
                     </Typography>
-                  </View>
-                ) : null}
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => setGender('Female')}
+                    activeOpacity={0.8}
+                    style={{
+                      flex: 1,
+                      paddingVertical: 12,
+                      borderRadius: 14,
+                      borderWidth: 1.5,
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      backgroundColor: gender === 'Female' ? '#FF5100' : '#FFFFFF',
+                      borderColor: gender === 'Female' ? '#FF5100' : '#E5E7EB',
+                    }}
+                  >
+                    <Typography color={gender === 'Female' ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-sm">
+                      Female
+                    </Typography>
+                  </TouchableOpacity>
+                </View>
               </View>
 
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexDirection: 'row', paddingVertical: 4 }}>
-                {sportsList.map((s) => {
-                  const isSelected = sport === s;
-                  return (
-                    <TouchableOpacity
-                      key={s}
-                      onPress={() => setSport(s)}
-                      activeOpacity={0.8}
-                      style={{
-                        paddingHorizontal: 20,
-                        paddingVertical: 10,
-                        borderRadius: 9999,
-                        borderWidth: 1,
-                        marginRight: 12,
-                        backgroundColor: isSelected ? '#0F2C59' : '#ffffff',
-                        borderColor: isSelected ? '#0F2C59' : '#e5e7eb'
-                      }}
-                    >
-                      <Typography color={isSelected ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-xs">
-                        {s}
-                      </Typography>
-                    </TouchableOpacity>
-                  );
-                })}
-              </ScrollView>
-            </View>
+              <TextInput
+                label="Age"
+                keyboardType="numeric"
+                value={age}
+                onChangeText={setAge}
+                error={errors.age}
+              />
 
-            <TextInput 
-              label="School (Optional)"
-              placeholder="Enter school name" 
-              value={school}
-              onChangeText={setSchool}
-            />
+              <View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <Typography variant="caption" color="secondary" weight="bold" className="ml-1 font-outfit-bold text-gray-500 uppercase tracking-wider">
+                    Sport Interest
+                  </Typography>
+                  {coachSport ? (
+                    <View style={{ backgroundColor: '#FFF7ED', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: '#FFEDD5' }}>
+                      <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-[10px]">
+                        Coach's Sport: {coachSport}
+                      </Typography>
+                    </View>
+                  ) : null}
+                </View>
+
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingVertical: 4 }}>
+                  {sportsList.map((s) => {
+                    const isSelected = sport === s;
+                    return (
+                      <TouchableOpacity
+                        key={s}
+                        onPress={() => setSport(s)}
+                        activeOpacity={0.8}
+                        style={{
+                          paddingHorizontal: 18,
+                          paddingVertical: 10,
+                          borderRadius: 9999,
+                          borderWidth: 1,
+                          marginRight: 10,
+                          backgroundColor: isSelected ? '#0F2C59' : '#FFFFFF',
+                          borderColor: isSelected ? '#0F2C59' : '#E5E7EB',
+                        }}
+                      >
+                        <Typography color={isSelected ? 'white' : 'secondary'} weight="bold" className="font-outfit-bold text-xs">
+                          {s}
+                        </Typography>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+
+              <TextInput
+                label="School (Optional)"
+                value={school}
+                onChangeText={setSchool}
+              />
+            </View>
           </View>
 
           {isEdit && (
-            <TouchableOpacity 
+            <TouchableOpacity
               onPress={handleDelete}
               disabled={deleteChildMutation.isPending}
               style={{
@@ -324,23 +374,31 @@ export default function AddChildScreen() {
                 flexDirection: 'row',
                 alignItems: 'center',
                 justifyContent: 'center',
-                marginBottom: 24
+                marginTop: 16,
               }}
               activeOpacity={0.8}
             >
               <Ionicons name="trash-outline" size={20} color="#EF4444" style={{ marginRight: 8 }} />
               <Typography variant="subtitle2" style={{ color: '#EF4444' }} weight="bold" className="font-outfit-bold">
-                {deleteChildMutation.isPending ? 'Removing...' : 'Delete Child Profile'}
+                {deleteChildMutation.isPending ? 'Removing...' : 'Delete Player Profile'}
               </Typography>
             </TouchableOpacity>
           )}
-
         </ScrollView>
       </KeyboardAvoidingView>
 
-      <View style={{ backgroundColor: '#ffffff', padding: 16, borderTopWidth: 1, borderTopColor: '#f3f4f6', paddingBottom: Math.max(insets.bottom + 16, 28) }}>
-        <Button 
-          title={isEdit ? "Update Profile" : "Save Profile"}
+      <View
+        style={{
+          backgroundColor: '#FFFFFF',
+          paddingHorizontal: 16,
+          paddingTop: 12,
+          paddingBottom: Math.max(insets.bottom, 16),
+          borderTopWidth: 1,
+          borderTopColor: '#E5E7EB',
+        }}
+      >
+        <Button
+          title={isEdit ? 'Update Profile' : 'Save Profile'}
           onPress={handleSave}
           isLoading={createChildMutation.isPending || updateChildMutation.isPending}
         />

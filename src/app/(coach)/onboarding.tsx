@@ -1301,25 +1301,78 @@ export default function CoachOnboardingScreen() {
               )}
             </ScrollView>
 
-            <View className="pt-3 border-t border-gray-100 flex-row gap-3">
-              <View className="flex-1">
-                <Button 
-                  title="Cancel" 
-                  variant="outline"
-                  onPress={() => setShowAgreementModal(false)}
-                />
-              </View>
-              <View className="flex-1">
-                <Button 
-                  title="Accept & Submit" 
-                  variant="primary"
-                  isLoading={submitProfileMutation.isPending}
-                  onPress={() => {
-                    setShowAgreementModal(false);
-                    submitProfileMutation.mutate();
-                  }}
-                />
-              </View>
+            <View
+              style={{
+                paddingTop: 12,
+                paddingBottom: Math.max(insets.bottom, 12),
+                borderTopWidth: 1,
+                borderTopColor: '#F3F4F6',
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 12,
+              }}
+            >
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={() => setShowAgreementModal(false)}
+                style={{
+                  flex: 1,
+                  minHeight: 48,
+                  borderRadius: 9999,
+                  borderWidth: 1.5,
+                  borderColor: '#FF5722',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingHorizontal: 12,
+                  paddingVertical: 12,
+                }}
+              >
+                <Typography
+                  variant="subtitle2"
+                  color="primary"
+                  weight="semibold"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                >
+                  Cancel
+                </Typography>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                activeOpacity={0.8}
+                disabled={submitProfileMutation.isPending}
+                onPress={() => {
+                  setShowAgreementModal(false);
+                  submitProfileMutation.mutate();
+                }}
+                style={{
+                  flex: 1.35,
+                  minHeight: 48,
+                  borderRadius: 9999,
+                  backgroundColor: '#FF5722',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingHorizontal: 14,
+                  paddingVertical: 12,
+                  opacity: submitProfileMutation.isPending ? 0.6 : 1,
+                }}
+              >
+                {submitProfileMutation.isPending ? (
+                  <ActivityIndicator color="#FFFFFF" size="small" />
+                ) : (
+                  <Typography
+                    variant="subtitle2"
+                    color="white"
+                    weight="semibold"
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.85}
+                  >
+                    Accept & Submit
+                  </Typography>
+                )}
+              </TouchableOpacity>
             </View>
           </View>
         </View>

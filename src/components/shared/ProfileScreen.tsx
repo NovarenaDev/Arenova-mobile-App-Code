@@ -18,6 +18,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { Typography, Button, TextInput } from '@/components/ui';
 import { useRouter, useNavigation } from 'expo-router';
 import { useAuthStore } from '@/store';
+import { formatMinimalCoachLocation } from '@/utils/locationFormat';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import * as ImagePicker from 'expo-image-picker';
@@ -230,8 +231,9 @@ export default function ProfileScreen() {
     refreshLiveLocation(false);
   }, []);
 
-  const rawLoc = user?.role === 'coach' 
-    ? (profile?.profile?.address?.city || profile?.profile?.address || user?.location || liveLocationLabel) 
+  const coachFormattedLoc = formatMinimalCoachLocation(profile, '');
+  const rawLoc = user?.role === 'coach'
+    ? (coachFormattedLoc && coachFormattedLoc.includes(',') ? coachFormattedLoc : (liveLocationLabel || coachFormattedLoc || user?.location))
     : (liveLocationLabel || userProfile?.address || userProfile?.location || userProfile?.city || user?.location);
 
   const displayProfile = {
@@ -1264,11 +1266,13 @@ export default function ProfileScreen() {
               Are you sure you want to sign out? You will need to log back in to manage your sessions and activities.
             </Typography>
 
-            <View className="flex-row w-full gap-3">
+            <View style={{ flexDirection: 'row', width: '100%', gap: 12 }}>
               <TouchableOpacity
                 style={{ 
-                  flex: 1, 
-                  paddingVertical: 14, 
+                  flex: 1,
+                  minHeight: 48,
+                  paddingVertical: 12,
+                  paddingHorizontal: 14,
                   borderRadius: 16, 
                   backgroundColor: '#F3F4F6', 
                   alignItems: 'center',
@@ -1279,15 +1283,25 @@ export default function ProfileScreen() {
                 activeOpacity={0.8}
                 onPress={() => setIsLogoutModalVisible(false)}
               >
-                <Typography variant="subtitle2" color="secondary" weight="bold" className="font-outfit-bold text-sm">
+                <Typography
+                  variant="subtitle2"
+                  color="secondary"
+                  weight="bold"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                  className="font-outfit-bold text-sm"
+                >
                   Cancel
                 </Typography>
               </TouchableOpacity>
 
               <TouchableOpacity
                 style={{ 
-                  flex: 1.2, 
-                  paddingVertical: 14, 
+                  flex: 1.15,
+                  minHeight: 48,
+                  paddingVertical: 12,
+                  paddingHorizontal: 14,
                   borderRadius: 16, 
                   backgroundColor: '#EF4444', 
                   alignItems: 'center',
@@ -1305,7 +1319,15 @@ export default function ProfileScreen() {
                   router.replace('/(auth)');
                 }}
               >
-                <Typography variant="subtitle2" style={{ color: '#FFFFFF' }} weight="bold" className="font-outfit-bold text-sm">
+                <Typography
+                  variant="subtitle2"
+                  style={{ color: '#FFFFFF' }}
+                  weight="bold"
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.85}
+                  className="font-outfit-bold text-sm"
+                >
                   Sign Out
                 </Typography>
               </TouchableOpacity>

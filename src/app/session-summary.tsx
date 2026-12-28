@@ -90,16 +90,32 @@ export default function SessionSummaryScreen() {
             setIsDownloadingInvoice(false);
             return;
           }
+          const directStatusUrl = v3StatusData?.downloadUrl || v3StatusData?.url || v3StatusData?.pdfUrl;
+          if (directStatusUrl) {
+            await Linking.openURL(directStatusUrl);
+            setIsDownloadingInvoice(false);
+            return;
+          }
           if (v3StatusData?.status === 'DOCUMENT_READY' || v3StatusData?.downloadReady) {
             const v3Dl = await api.get(`/v3/bookings/${id}/invoice/download`);
-            const v3Url = v3Dl.data?.data?.downloadUrl || v3Dl.data?.downloadUrl || v3Dl.data?.data?.url;
+            const redirectedUrl =
+              v3Dl?.request?.responseURL && !String(v3Dl.request.responseURL).includes('/invoice/download')
+                ? String(v3Dl.request.responseURL)
+                : '';
+            const v3Url = v3Dl.data?.data?.downloadUrl || v3Dl.data?.downloadUrl || v3Dl.data?.data?.url || v3Dl.data?.url || redirectedUrl;
             if (v3Url) {
               await Linking.openURL(v3Url);
               setIsDownloadingInvoice(false);
               return;
             }
           }
-        } catch (_) {}
+        } catch (errV3Inv: any) {
+          if (errV3Inv?.response?.status === 409 || errV3Inv?.response?.data?.code === 'DIRECT_INVOICE_PREPARING') {
+            Alert.alert('Preparing Invoice', 'Your invoice is being prepared and will be ready shortly.');
+            setIsDownloadingInvoice(false);
+            return;
+          }
+        }
       }
       let invoiceId = explicitInvoiceId || existingBooking?.invoiceId || existingBooking?.invoice?._id || existingBooking?.invoice?.id;
       let matchedInvoice: any = null;
@@ -170,9 +186,20 @@ export default function SessionSummaryScreen() {
   };
 
   const { data: bookingDetailResponse, isLoading: isLoadingBooking, refetch: refetchBooking } = useQuery({
-    queryKey: ['bookingDetail', id],
+    queryKey: ['bookingDetail', id, isCoach],
     queryFn: async () => {
       if (!id || isCheckoutMode) return null;
+      if (!isCoach) {
+        try {
+          const v3Res = await api.get(`/v3/bookings/${id}`);
+          if (v3Res.data) return v3Res.data;
+        } catch (_) {}
+      } else {
+        try {
+          const coachV3Res = await api.get(`/coach-app/v3/sessions/${id}`);
+          if (coachV3Res.data) return coachV3Res.data;
+        } catch (_) {}
+      }
       try {
         const res = await api.get(`/bookings/${id}`);
         return res.data;
@@ -211,9 +238,50 @@ export default function SessionSummaryScreen() {
 
   const coachUser = isCoach ? user : existingBooking?.coach;
 
+  const { data: fallbackCoachDetail } = useQuery({
+    queryKey: ['bookingCoachFallback', existingBooking?.coachId],
+    queryFn: async () => {
+      const cid = String(existingBooking?.coachId || '');
+      if (!cid) return null;
+      try {
+        const r = await api.get(`/v3/coaches/${cid}`);
+        return r.data?.data || r.data;
+      } catch {
+        try {
+          const r2 = await api.get(`/coaches/${cid}`);
+          return r2.data?.data || r2.data;
+        } catch {
+          return null;
+        }
+      }
+    },
+    enabled: !isCoach && Boolean(existingBooking?.coachId) && !existingBooking?.coachName && !existingBooking?.coach?.name && !coachName,
+  });
+
+  const formatIstTime = (iso?: string) => {
+    if (!iso) return '';
+    try {
+      return new Intl.DateTimeFormat('en-US', {
+        timeZone: 'Asia/Kolkata',
+        hour: 'numeric',
+        minute: '2-digit',
+        hour12: true,
+      }).format(new Date(iso));
+    } catch {
+      return '';
+    }
+  };
+
+  const v3CommunityObj = existingBooking?.community;
+  const v3CommunityLabel = v3CommunityObj
+    ? [v3CommunityObj.name, v3CommunityObj.blockTower, v3CommunityObj.address, v3CommunityObj.city].filter(Boolean).join(', ')
+    : '';
+
   const resolvedDate = date && date !== 'Scheduled Date' 
     ? resolveSessionDate(date) 
     : resolveSessionDate(
+        existingBooking?.localDate ||
+        existingBooking?.startAt ||
         existingBooking?.slot?.date || 
         existingBooking?.date || 
         existingBooking?.slotDate || 
@@ -222,17 +290,21 @@ export default function SessionSummaryScreen() {
         existingBooking?.createdAt
       );
 
+  const v3FormattedRange = (existingBooking?.startAt && existingBooking?.endAt)
+    ? `${formatIstTime(existingBooking.startAt)} - ${formatIstTime(existingBooking.endAt)}`
+    : '';
+
   const resolvedTime = time && time !== 'Scheduled Time' && time !== 'Time TBD' && !time.includes('07:00 AM - 08:00 AM')
     ? resolveSessionTime({ time })
-    : resolveSessionTime(existingBooking);
+    : (v3FormattedRange || resolveSessionTime(existingBooking));
 
   const resolvedLocation = location && location !== 'Assigned Training Court' && location !== 'Arena Sports Complex' && !location.includes('Central Sports Complex')
     ? location
-    : resolveSessionLocation(existingBooking, coachUser);
+    : (v3CommunityLabel || resolveSessionLocation(existingBooking, coachUser));
 
   const resolvedStudentName = studentName && studentName !== 'Attendee' && studentName !== 'Student'
     ? studentName
-    : resolveStudentName(existingBooking);
+    : (existingBooking?.participantName || existingBooking?.studentName || resolveStudentName(existingBooking));
 
   const resolvedSport = coachSport && coachSport !== 'Sports Coaching' && coachSport !== 'Sports' && coachSport !== 'Coaching Session'
     ? coachSport
@@ -243,15 +315,19 @@ export default function SessionSummaryScreen() {
     : resolveSessionTitle(existingBooking, coachUser);
 
   const resolvedCoachName = 
+    existingBooking?.coachName ||
     existingBooking?.currentCoach?.name ||
     existingBooking?.currentCoachName ||
     coachName || 
     existingBooking?.coach?.name || 
+    fallbackCoachDetail?.name ||
     (typeof existingBooking?.coach === 'string' ? existingBooking?.coach : null) || 
     (coachUser?.name ? coachUser.name : 'Coach');
 
+  const v3PaiseTotal = existingBooking?.priceBreakdown?.totalPayablePaise ?? existingBooking?.amountPaise;
   const resolvedPrice = 
-    price || 
+    (price && Number(price) > 0 ? price : null) ||
+    (typeof v3PaiseTotal === 'number' && v3PaiseTotal > 0 ? String(Math.round(v3PaiseTotal / 100)) : null) ||
     existingBooking?.amountInr || 
     existingBooking?.amount || 
     existingBooking?.credits || 
@@ -351,7 +427,10 @@ export default function SessionSummaryScreen() {
         try {
           const v3Res = await api.get(`/v3/bookings/${id}/refund`);
           const v3Data = v3Res.data?.data || v3Res.data;
-          if (v3Data && typeof v3Data === 'object') return v3Data;
+          if (v3Data && typeof v3Data === 'object') {
+            if (String(v3Data.status || '').toUpperCase() === 'NONE') return null;
+            return v3Data;
+          }
         } catch (errV3: any) {
           if (errV3?.response?.status && errV3.response.status !== 404) {
             // ignore non-404 and fall through if no refund yet
@@ -787,7 +866,9 @@ export default function SessionSummaryScreen() {
               const refundInfo = swapOfferData?.refund || sessionRefundData;
               const bookingStatusUpper = String(existingBooking?.status || '').toUpperCase();
               const paymentStatusUpper = String(existingBooking?.paymentStatus || '').toUpperCase();
-              const hasRefundState = Boolean(refundInfo) || bookingStatusUpper === 'REFUND_PENDING' || bookingStatusUpper === 'REFUNDED' || paymentStatusUpper === 'REFUNDED';
+              const refundInfoStatus = String(refundInfo?.status || '').toUpperCase();
+              const hasActiveRefundObj = Boolean(refundInfo && refundInfoStatus && refundInfoStatus !== 'NONE');
+              const hasRefundState = hasActiveRefundObj || bookingStatusUpper === 'REFUND_PENDING' || bookingStatusUpper === 'REFUNDED' || paymentStatusUpper === 'REFUNDED';
               if (!hasRefundState) return null;
 
               const rawStatus = String(refundInfo?.status || (bookingStatusUpper === 'REFUNDED' || paymentStatusUpper === 'REFUNDED' ? 'COMPLETED' : 'PROCESSING')).toUpperCase();

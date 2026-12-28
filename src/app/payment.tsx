@@ -98,6 +98,7 @@ export default function PaymentScreen() {
     lng,
     childId, 
     childIds,
+    includeSelf,
     attendeeCount,
     coachId, 
     studentName, 
@@ -152,6 +153,7 @@ export default function PaymentScreen() {
     communityInstructions?: string;
     childId?: string; 
     childIds?: string;
+    includeSelf?: string;
     attendeeCount?: string;
     coachId?: string;
     studentName?: string;
@@ -183,8 +185,33 @@ export default function PaymentScreen() {
     totalPayablePaise: number;
     quoteExpiresAt?: string;
   } | null>(null);
+  const [v3Quotes, setV3Quotes] = useState<Array<{
+    participantId?: string;
+    quoteToken: string;
+    coachingPaise: number;
+    convenienceFeePaise: number;
+    platformGstPaise: number;
+    totalPayablePaise: number;
+    quoteExpiresAt?: string;
+  }>>([]);
+  const activeQuoteIdxRef = React.useRef<number>(0);
+  const confirmedBookingIdsRef = React.useRef<string[]>([]);
   const [directCheckoutUnavailableMsg, setDirectCheckoutUnavailableMsg] = useState<string | null>(null);
-  const [facilityConfirmed, setFacilityConfirmed] = useState(false);
+
+  const targetParticipants = React.useMemo(() => {
+    const list: Array<{ participantId?: string; label: string }> = [];
+    if (includeSelf === 'true') {
+      list.push({ label: 'Myself' });
+    }
+    const childList = childIds ? childIds.split(',').filter(Boolean) : [];
+    for (const cid of childList) {
+      list.push({ participantId: cid, label: 'Child' });
+    }
+    if (list.length === 0) {
+      list.push({ participantId: childId || undefined, label: studentName || 'Player' });
+    }
+    return list;
+  }, [includeSelf, childIds, childId, studentName]);
 
   const initialPinMatch = String(location || '').match(/\b\d{6}\b/);
   const [billingAddr, setBillingAddr] = useState<string>(String(location || venueName || '12 Main Road').trim());
@@ -202,33 +229,48 @@ export default function PaymentScreen() {
     let mounted = true;
     (async () => {
       try {
-        const res = await api.post('/v3/bookings/quote', {
-          coachId,
-          savedCommunityId,
-          ...(childId ? { participantId: childId } : {}),
-          sport: coachSport || 'Badminton',
-          date,
-          startTime: rawStartTime,
-          lat: Number(lat),
-          lng: Number(lng),
-          billingPurpose: 'PERSONAL',
-          billingAddress: {
-            address: billingAddr.trim(),
-            city: billingCity.trim(),
-            stateCode: billingStateCode.trim(),
-            postalCode: billingPin.trim(),
-          },
-        });
-        const d = res.data?.data || res.data;
-        const pb = d?.priceBreakdown || d || {};
-        if (mounted && d?.quoteToken) {
+        const quoteResults = await Promise.all(
+          targetParticipants.map(async (tp) => {
+            const res = await api.post('/v3/bookings/quote', {
+              coachId,
+              savedCommunityId,
+              ...(tp.participantId ? { participantId: tp.participantId } : {}),
+              sport: coachSport || 'Badminton',
+              date,
+              startTime: rawStartTime,
+              lat: Number(lat),
+              lng: Number(lng),
+              billingPurpose: 'PERSONAL',
+              billingAddress: {
+                address: billingAddr.trim(),
+                city: billingCity.trim(),
+                stateCode: billingStateCode.trim(),
+                postalCode: billingPin.trim(),
+              },
+            });
+            const d = res.data?.data || res.data;
+            const pb = d?.priceBreakdown || d || {};
+            if (!d?.quoteToken) throw new Error('Quote token missing');
+            return {
+              participantId: tp.participantId,
+              quoteToken: d.quoteToken,
+              coachingPaise: Number(pb.coachingPaise ?? d.coachingPaise ?? 0),
+              convenienceFeePaise: Number(pb.convenienceFeePaise ?? d.convenienceFeePaise ?? 0),
+              platformGstPaise: Number(pb.platformGstPaise ?? d.platformGstPaise ?? 0),
+              totalPayablePaise: Number(pb.totalPayablePaise ?? d.totalPayablePaise ?? d.amountPaise ?? 0),
+              quoteExpiresAt: d.quoteExpiresAt,
+            };
+          })
+        );
+        if (mounted && quoteResults.length > 0) {
+          setV3Quotes(quoteResults);
           setV3Quote({
-            quoteToken: d.quoteToken,
-            coachingPaise: Number(pb.coachingPaise ?? d.coachingPaise ?? 0),
-            convenienceFeePaise: Number(pb.convenienceFeePaise ?? d.convenienceFeePaise ?? 0),
-            platformGstPaise: Number(pb.platformGstPaise ?? d.platformGstPaise ?? 0),
-            totalPayablePaise: Number(pb.totalPayablePaise ?? d.totalPayablePaise ?? d.amountPaise ?? 0),
-            quoteExpiresAt: d.quoteExpiresAt,
+            quoteToken: quoteResults[0].quoteToken,
+            coachingPaise: quoteResults.reduce((s, q) => s + q.coachingPaise, 0),
+            convenienceFeePaise: quoteResults.reduce((s, q) => s + q.convenienceFeePaise, 0),
+            platformGstPaise: quoteResults.reduce((s, q) => s + q.platformGstPaise, 0),
+            totalPayablePaise: quoteResults.reduce((s, q) => s + q.totalPayablePaise, 0),
+            quoteExpiresAt: quoteResults[0].quoteExpiresAt,
           });
           setDirectCheckoutUnavailableMsg(null);
         }
@@ -238,13 +280,13 @@ export default function PaymentScreen() {
         const code = err?.response?.data?.code || err?.response?.data?.errorCode || '';
         if (status === 503 || code === 'DIRECT_CHECKOUT_SANDBOX_ONLY' || code === 'DIRECT_SERVICING_DISABLED') {
           setDirectCheckoutUnavailableMsg("Online coaching payments aren't available yet.");
-        } else if (code === 'DIRECT_LIVE_INTAKE_RESTRICTED' || code === 'DIRECT_FACILITY_LOCATION_INVALID' || code === 'DIRECT_COMMUNITY_OUTSIDE_RADIUS') {
+        } else if (code === 'DIRECT_LIVE_INTAKE_RESTRICTED' || code === 'DIRECT_FACILITY_LOCATION_INVALID' || code === 'DIRECT_COMMUNITY_OUTSIDE_RADIUS' || code === 'COACHING_SLOT_UNAVAILABLE') {
           setDirectCheckoutUnavailableMsg(getFriendlyApiErrorMessage(err, 'Unable to prepare quote for this selection.'));
         }
       }
     })();
     return () => { mounted = false; };
-  }, [savedCommunityId, coachId, rawStartTime, occurrenceId, lat, lng, childId, coachSport, date, billingAddr, billingCity, billingStateCode, billingPin]);
+  }, [savedCommunityId, coachId, rawStartTime, occurrenceId, lat, lng, targetParticipants, coachSport, date, billingAddr, billingCity, billingStateCode, billingPin]);
 
   React.useEffect(() => {
     if (!occurrenceId || (!holdInfo?.orderId && !holdInfo?.holdId)) return;
@@ -331,23 +373,22 @@ export default function PaymentScreen() {
     setIsProcessing(true);
 
     try {
-      if (v3Quote?.quoteToken && savedCommunityId && coachId && rawStartTime) {
-        if (!facilityConfirmed) {
-          setIsProcessing(false);
-          payInFlightRef.current = false;
-          showThemedModal({
-            title: 'Facility Access Confirmation',
-            message: 'Please confirm that you have arranged community facility/court access for this session.',
-            variant: 'warning',
-            iconName: 'alert-circle-outline',
-            confirmText: 'OK'
-          });
-          return;
-        }
+      // If an unexpired Razorpay order was already created for this exact attempt (e.g. user cancelled and tapped Pay again), reopen it
+      if (razorpayOrder?.orderId && (!holdInfo?.expiresAt || new Date(holdInfo.expiresAt).getTime() > Date.now())) {
+        setIsRazorpayModalVisible(true);
+        setIsProcessing(false);
+        payInFlightRef.current = false;
+        return;
+      }
+
+      if (v3Quotes.length > 0 && savedCommunityId && coachId && rawStartTime) {
+        activeQuoteIdxRef.current = 0;
+        confirmedBookingIdsRef.current = [];
+        const currentQ = v3Quotes[0];
         const v3OrderRes = await api.post('/v3/bookings/orders', {
           coachId,
           savedCommunityId,
-          ...(childId ? { participantId: childId } : {}),
+          ...(currentQ.participantId ? { participantId: currentQ.participantId } : {}),
           sport: coachSport || 'Badminton',
           date,
           startTime: rawStartTime,
@@ -360,9 +401,9 @@ export default function PaymentScreen() {
             stateCode: billingStateCode.trim(),
             postalCode: billingPin.trim(),
           },
-          quoteToken: v3Quote.quoteToken,
+          quoteToken: currentQ.quoteToken,
           facilityConfirmed: true,
-          idempotencyKey,
+          idempotencyKey: v3Quotes.length > 1 ? `${idempotencyKey}_p0` : idempotencyKey,
         });
         const v3Data = v3OrderRes.data?.data || v3OrderRes.data;
         setHoldInfo({
@@ -372,6 +413,7 @@ export default function PaymentScreen() {
           expiresAt: v3Data.expiresAt,
         });
         if (v3Data.status === 'CONFIRMED' && v3Data.bookingId) {
+          confirmedBookingIdsRef.current.push(v3Data.bookingId);
           setIsProcessing(false);
           payInFlightRef.current = false;
           router.push({
@@ -393,7 +435,7 @@ export default function PaymentScreen() {
         }
         setRazorpayOrder({
           orderId: v3Data.orderId,
-          amount: v3Data.amountPaise || v3Quote.totalPayablePaise,
+          amount: v3Data.amountPaise || currentQ.totalPayablePaise,
           keyId: v3Data.gatewayKeyId || RAZORPAY_KEY_ID,
           currency: v3Data.currency || 'INR',
         });
@@ -494,39 +536,128 @@ export default function PaymentScreen() {
         payInFlightRef.current = false;
         return;
       }
-      const orderPayload: any = { 
-        slotId,
-        amount: computedTotal
-      };
-      if (childId) {
-        orderPayload.childId = childId;
-      }
-      if (childIds) {
-        orderPayload.childIds = childIds.split(',').filter(Boolean);
-      }
-      if (attendeeCount) {
-        orderPayload.attendeeCount = Number(attendeeCount);
-      }
-      if (studentName) {
-        orderPayload.studentName = studentName;
-      }
-      if (communityName) {
-        orderPayload.community = {
-          name: communityName,
-          address: communityAddress || '',
-          city: communityCity || '',
-          contactNumber: communityContact || '',
-          ...(lat && lng ? { lat: Number(lat), lng: Number(lng) } : {}),
-          ...(communityBlockTower ? { blockTower: communityBlockTower } : {}),
-          ...(communityLandmark ? { landmark: communityLandmark } : {}),
-          ...(communityInstructions ? { facilityInstructions: communityInstructions } : {}),
-        };
+      // If we reach here without a v3 quoteToken (e.g. quote failed or servicing is disabled),
+      // try obtaining a fresh Direct Coaching v3 quote rather than calling the retired /bookings/create-order route.
+      if (directCheckoutUnavailableMsg) {
+        setIsProcessing(false);
+        payInFlightRef.current = false;
+        showThemedModal({
+          title: 'Online Payment Unavailable',
+          message: directCheckoutUnavailableMsg,
+          variant: 'warning',
+          iconName: 'information-circle-outline',
+          confirmText: 'OK',
+        });
+        return;
       }
 
-      const orderRes = await api.post('/bookings/create-order', orderPayload);
-      const orderData = orderRes.data?.data || orderRes.data;
+      if (!savedCommunityId || savedCommunityId.startsWith('comm_') || !coachId || !rawStartTime || !lat || !lng) {
+        setIsProcessing(false);
+        payInFlightRef.current = false;
+        showThemedModal({
+          title: 'Booking Details Incomplete',
+          message: 'Please select a saved community venue and valid time slot before proceeding to payment.',
+          variant: 'warning',
+          iconName: 'alert-circle-outline',
+          confirmText: 'OK',
+        });
+        return;
+      }
+
+      if (!billingAddr.trim() || !billingCity.trim() || !/^\d{2}$/.test(billingStateCode.trim()) || !/^\d{6}$/.test(billingPin.trim())) {
+        setIsProcessing(false);
+        payInFlightRef.current = false;
+        showThemedModal({
+          title: 'Billing Address Required',
+          message: 'Please enter a valid billing address, city, 2-digit state code, and 6-digit PIN code.',
+          variant: 'warning',
+          iconName: 'alert-circle-outline',
+          confirmText: 'OK',
+        });
+        return;
+      }
+
+      const freshQuoteRes = await api.post('/v3/bookings/quote', {
+        coachId,
+        savedCommunityId,
+        ...(childId ? { participantId: childId } : {}),
+        sport: coachSport || 'Badminton',
+        date,
+        startTime: rawStartTime,
+        lat: Number(lat),
+        lng: Number(lng),
+        billingPurpose: 'PERSONAL',
+        billingAddress: {
+          address: billingAddr.trim(),
+          city: billingCity.trim(),
+          stateCode: billingStateCode.trim(),
+          postalCode: billingPin.trim(),
+        },
+      });
+      const fq = freshQuoteRes.data?.data || freshQuoteRes.data;
+      const fqPb = fq?.priceBreakdown || fq || {};
+      if (!fq?.quoteToken) {
+        throw new Error('Unable to prepare booking quote. Please try again.');
+      }
+      setV3Quote({
+        quoteToken: fq.quoteToken,
+        coachingPaise: Number(fqPb.coachingPaise ?? fq.coachingPaise ?? 0),
+        convenienceFeePaise: Number(fqPb.convenienceFeePaise ?? fq.convenienceFeePaise ?? 0),
+        platformGstPaise: Number(fqPb.platformGstPaise ?? fq.platformGstPaise ?? 0),
+        totalPayablePaise: Number(fqPb.totalPayablePaise ?? fq.totalPayablePaise ?? fq.amountPaise ?? 0),
+        quoteExpiresAt: fq.quoteExpiresAt,
+      });
+
+      const v3OrderRes = await api.post('/v3/bookings/orders', {
+        coachId,
+        savedCommunityId,
+        ...(childId ? { participantId: childId } : {}),
+        sport: coachSport || 'Badminton',
+        date,
+        startTime: rawStartTime,
+        lat: Number(lat),
+        lng: Number(lng),
+        billingPurpose: 'PERSONAL',
+        billingAddress: {
+          address: billingAddr.trim(),
+          city: billingCity.trim(),
+          stateCode: billingStateCode.trim(),
+          postalCode: billingPin.trim(),
+        },
+        quoteToken: fq.quoteToken,
+        facilityConfirmed: true,
+        idempotencyKey,
+      });
+      const orderData = v3OrderRes.data?.data || v3OrderRes.data;
+      setHoldInfo({
+        holdId: orderData.reservationId || orderData.holdId,
+        orderId: orderData.orderId,
+        status: orderData.status,
+        expiresAt: orderData.expiresAt,
+      });
+      if (orderData.status === 'CONFIRMED' && orderData.bookingId) {
+        setIsProcessing(false);
+        payInFlightRef.current = false;
+        router.push({
+          pathname: '/booking-confirmed',
+          params: {
+            bookingId: orderData.bookingId,
+            coachName: coachName || 'Coach',
+            studentName: studentName || 'Attendee',
+            sport: coachSport || 'Sports',
+            sessionTitle: sessionTitle || `${coachSport || 'Sports'} Coaching`,
+            date: date || 'Scheduled Date',
+            time: time || 'Time TBD',
+            location: location || '',
+            venueName: venueName || '',
+            amount: String(orderData.amountPaise ? Math.round(orderData.amountPaise / 100) : computedTotal),
+          }
+        });
+        return;
+      }
+
       const orderId = orderData.orderId || orderData.id || `order_${Date.now()}`;
-      const amountPaise = orderData.amountPaise || orderData.amountInPaise || orderData.amount || Math.round(computedTotal * 100);
+      const amountPaise = orderData.amountPaise || fqPb.totalPayablePaise || Math.round(computedTotal * 100);
       const keyId = orderData.gatewayKeyId || orderData.keyId || RAZORPAY_KEY_ID;
       const currency = orderData.currency || 'INR';
 
@@ -542,7 +673,13 @@ export default function PaymentScreen() {
     } catch (err: any) {
       payInFlightRef.current = false;
       setIsProcessing(false);
-      const serverMsg = getFriendlyApiErrorMessage(err, 'Could not initialize payment order.');
+      const requestId = err?.response?.headers?.['x-request-id'] || err?.response?.headers?.['X-Request-ID'];
+      console.warn('Payment order initialization failed:', {
+        status: err?.response?.status,
+        code: err?.response?.data?.code,
+        requestId,
+      });
+      const serverMsg = getFriendlyApiErrorMessage(err, 'Could not initialize payment order. Please try again.');
       showThemedModal({
         title: 'Payment Order Error',
         message: serverMsg,
@@ -569,6 +706,53 @@ export default function PaymentScreen() {
           });
           const v3Data = v3VerifyRes.data?.data || v3VerifyRes.data;
           const resolvedBookingId = v3Data?.bookingId || v3Data?._id || v3Data?.id || '';
+          if (resolvedBookingId) {
+            confirmedBookingIdsRef.current.push(resolvedBookingId);
+          }
+
+          const nextIdx = activeQuoteIdxRef.current + 1;
+          if (nextIdx < v3Quotes.length) {
+            activeQuoteIdxRef.current = nextIdx;
+            const nextQ = v3Quotes[nextIdx];
+            const nextOrderRes = await api.post('/v3/bookings/orders', {
+              coachId,
+              savedCommunityId,
+              ...(nextQ.participantId ? { participantId: nextQ.participantId } : {}),
+              sport: coachSport || 'Badminton',
+              date,
+              startTime: rawStartTime,
+              lat: Number(lat),
+              lng: Number(lng),
+              billingPurpose: 'PERSONAL',
+              billingAddress: {
+                address: billingAddr.trim(),
+                city: billingCity.trim(),
+                stateCode: billingStateCode.trim(),
+                postalCode: billingPin.trim(),
+              },
+              quoteToken: nextQ.quoteToken,
+              facilityConfirmed: true,
+              idempotencyKey: `${idempotencyKey}_p${nextIdx}`,
+            });
+            const nextOrderData = nextOrderRes.data?.data || nextOrderRes.data;
+            setHoldInfo({
+              holdId: nextOrderData.reservationId || nextOrderData.holdId,
+              orderId: nextOrderData.orderId,
+              status: nextOrderData.status,
+              expiresAt: nextOrderData.expiresAt,
+            });
+            setRazorpayOrder({
+              orderId: nextOrderData.orderId,
+              amount: nextOrderData.amountPaise || nextQ.totalPayablePaise,
+              keyId: nextOrderData.gatewayKeyId || RAZORPAY_KEY_ID,
+              currency: nextOrderData.currency || 'INR',
+            });
+            setIsProcessing(false);
+            setIsRazorpayModalVisible(true);
+            payInFlightRef.current = false;
+            return;
+          }
+
           queryClient.invalidateQueries({ queryKey: ['myBookings'] });
           queryClient.invalidateQueries({ queryKey: ['playerBookings'] });
           queryClient.invalidateQueries({ queryKey: ['parentBookings'] });
@@ -578,7 +762,7 @@ export default function PaymentScreen() {
           router.push({
             pathname: '/booking-confirmed',
             params: {
-              bookingId: resolvedBookingId,
+              bookingId: confirmedBookingIdsRef.current[0] || resolvedBookingId,
               coachName: coachName || 'Coach',
               studentName: studentName || 'Attendee',
               sport: coachSport || 'Sports',
@@ -689,9 +873,17 @@ export default function PaymentScreen() {
         payInFlightRef.current = false;
         setIsProcessing(false);
         setIsRazorpayModalVisible(false);
+        const remainingSec = holdInfo?.expiresAt
+          ? Math.max(0, Math.ceil((new Date(holdInfo.expiresAt).getTime() - Date.now()) / 1000))
+          : null;
+        const holdWaitLabel = remainingSec && remainingSec > 0
+          ? (remainingSec >= 60
+              ? `${Math.floor(remainingSec / 60)}m ${remainingSec % 60}s`
+              : `${remainingSec}s`)
+          : 'up to 5 minutes';
         showThemedModal({
           title: 'Payment Cancelled',
-          message: 'You cancelled the payment transaction. No amount was charged. You can complete your booking whenever you are ready.',
+          message: `You cancelled the payment. No amount was charged. Your slot is held for ${holdWaitLabel} — tap Pay Now to resume this attempt, or wait for the hold to release before changing details.`,
           variant: 'warning',
           iconName: 'card-outline',
           confirmText: 'Understood'
@@ -1169,10 +1361,11 @@ export default function PaymentScreen() {
               </Typography>
             </View>
           </View>
-          <View className="flex-row items-center pt-1">
-            <Ionicons name="people-outline" size={14} color="#0F2C59" />
-            <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-[12px] ml-1.5">
-              Attendee: {studentName || 'Player'}
+          <View className="flex-row items-start pt-1">
+            <Ionicons name="people-outline" size={14} color="#0F2C59" style={{ marginTop: 2 }} />
+            <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-[12px] ml-1.5 flex-1">
+              {parsedAttendees > 1 ? `Attendees (${parsedAttendees}): ` : 'Attendee: '}
+              {studentName || 'Player'}
             </Typography>
           </View>
         </View>
@@ -1270,6 +1463,14 @@ export default function PaymentScreen() {
               ₹{v3Quote ? (v3Quote.totalPayablePaise / 100).toFixed(2) : computedTotal}
             </Typography>
           </View>
+          {v3Quote && parsedAttendees > 1 && parsedUnitPrice > 0 && Math.round(v3Quote.coachingPaise / 100) <= parsedUnitPrice ? (
+            <View className="mt-2.5 p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex-row items-start">
+              <Ionicons name="information-circle-outline" size={15} color="#B45309" style={{ marginTop: 1 }} />
+              <Typography variant="caption" className="font-outfit text-[11px] text-amber-800 ml-1.5 flex-1">
+                You selected {parsedAttendees} players ({studentName}). The payment gateway currently bills 1 participant per checkout (₹{(v3Quote.totalPayablePaise / 100).toFixed(2)}). Complete this booking, then book the next player separately.
+              </Typography>
+            </View>
+          ) : null}
         </View>
 
         {savedCommunityId && !savedCommunityId.startsWith('comm_') ? (
@@ -1331,25 +1532,6 @@ export default function PaymentScreen() {
           </View>
         ) : null}
 
-        {v3Quote ? (
-          <TouchableOpacity
-            onPress={() => setFacilityConfirmed(!facilityConfirmed)}
-            activeOpacity={0.8}
-            className="flex-row items-center px-1 mb-3"
-          >
-            <View
-              className={`w-5 h-5 rounded-md items-center justify-center mr-2.5 ${
-                facilityConfirmed ? 'bg-[#FF5100]' : 'border border-gray-300 bg-white'
-              }`}
-            >
-              {facilityConfirmed && <Ionicons name="checkmark" size={13} color="#FFFFFF" />}
-            </View>
-            <Typography variant="caption" color="secondary" className="font-outfit text-[12px] flex-1">
-              I confirm community court/facility access is arranged for this session.
-            </Typography>
-          </TouchableOpacity>
-        ) : null}
-
         {/* Terms Checkbox */}
         <TouchableOpacity
           onPress={() => setAgreedToTerms(!agreedToTerms)}
@@ -1388,11 +1570,11 @@ export default function PaymentScreen() {
         }}
       >
         <TouchableOpacity
-          disabled={isProcessing || !agreedToTerms || !hasValidVenue || !isVenueConfirmed || Boolean(directCheckoutUnavailableMsg) || (Boolean(v3Quote) && !facilityConfirmed)}
+          disabled={isProcessing || !agreedToTerms || !hasValidVenue || !isVenueConfirmed || Boolean(directCheckoutUnavailableMsg)}
           onPress={handlePayment}
           activeOpacity={0.88}
           className={`rounded-full py-3.5 flex-row items-center justify-center shadow-md ${
-            agreedToTerms && hasValidVenue && isVenueConfirmed && !directCheckoutUnavailableMsg && (!v3Quote || facilityConfirmed) ? 'bg-[#FF5100]' : 'bg-gray-300'
+            agreedToTerms && hasValidVenue && isVenueConfirmed && !directCheckoutUnavailableMsg ? 'bg-[#FF5100]' : 'bg-gray-300'
           }`}
         >
           {isProcessing ? (

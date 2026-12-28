@@ -8,7 +8,7 @@ import { useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, RAZORPAY_KEY_ID } from '@/services/api';
 import { useAuthStore, showThemedModal } from '@/store';
-import { resolveSessionSport, resolveSessionTitle, resolveCoachName } from '@/utils/sessionFormatter';
+import { resolveSessionSport, resolveSessionTitle, resolveCoachName, resolveSessionDate, resolveSessionTime } from '@/utils/sessionFormatter';
 import { 
   getDeletedPendingTournamentIds, 
   markPendingTournamentAsDeleted, 
@@ -152,17 +152,39 @@ export default function BookingsScreen() {
     }
   });
 
+  const { data: coachesLookupList = [] } = useQuery({
+    queryKey: ['coachesNameLookup'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coaches');
+        const list = res.data?.data || res.data?.coaches || res.data || [];
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 1000 * 60 * 10,
+  });
+
+  const coachNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const c of coachesLookupList) {
+      const cid = String(c?._id || c?.id || '');
+      const cname = c?.name || `${c?.firstName || ''} ${c?.lastName || ''}`.trim();
+      if (cid && cname) map[cid] = cname;
+    }
+    return map;
+  }, [coachesLookupList]);
+
   const allBookings = bookingsResponse?.data || [];
-  const upcomingBookings = allBookings.filter((b: any) => 
-    b.status === 'requested' || 
-    b.status === 'accepted' || 
-    b.status === 'confirmed' || 
-    b.status === 'ongoing'
-  );
-  const completedBookings = allBookings.filter((b: any) => 
-    b.status === 'completed' || 
-    b.status === 'cancelled' || 
-    b.status === 'no_show'
+  const upcomingStatuses = new Set(['requested', 'accepted', 'confirmed', 'ongoing', 'checked_in', 'started', 'in_progress', 'upcoming', 'order_created']);
+  const completedStatuses = new Set(['completed', 'cancelled', 'no_show', 'refunded', 'refund_pending', 'expired']);
+  const upcomingBookings = allBookings.filter((b: any) => {
+    const st = String(b.status || '').toLowerCase();
+    return upcomingStatuses.has(st) || (!completedStatuses.has(st) && st !== '');
+  });
+  const completedBookings = allBookings.filter((b: any) =>
+    completedStatuses.has(String(b.status || '').toLowerCase())
   );
   const displayBookings = activeTab === 'upcoming' ? upcomingBookings : completedBookings;
 
@@ -905,10 +927,16 @@ export default function BookingsScreen() {
               contentContainerStyle={{ paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: Math.max(insets.bottom + 110, 130) }}
             >
               {displayBookings.map((booking: any) => {
-                const coachName = resolveCoachName(booking);
+                const rawResolvedCoach = resolveCoachName(booking);
+                const coachIdStr = String(booking.coachId?._id || booking.coachId || booking.coach?._id || booking.coach || '');
+                const coachName = rawResolvedCoach !== 'Coach' ? rawResolvedCoach : (coachNameById[coachIdStr] || 'Coach');
                 const coachInitials = coachName.split(' ').map((n: string) => n[0]).join('');
-                const statusLabel = booking.status.charAt(0).toUpperCase() + booking.status.slice(1);
+                const normStatus = String(booking.status || '').toLowerCase();
+                const statusLabel = normStatus ? normStatus.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()) : 'Confirmed';
                 const resolvedSport = resolveSessionSport(booking, booking.coach);
+                const isConfirmedLike = ['confirmed', 'accepted', 'checked_in', 'started', 'in_progress', 'ongoing'].includes(normStatus);
+                const displayDate = resolveSessionDate(booking.localDate || booking.startAt || booking.slot?.date || booking.date || booking.createdAt);
+                const displayTime = resolveSessionTime(booking);
 
                 return (
                   <View key={booking._id || booking.id} className="bg-white rounded-2xl p-4 mb-4 shadow-sm border border-gray-100">
@@ -929,18 +957,18 @@ export default function BookingsScreen() {
                         </View>
                       </View>
                       <View className={`px-2.5 py-1 rounded-md ${
-                        booking.status === 'confirmed' || booking.status === 'accepted'
+                        isConfirmedLike
                           ? 'bg-green-50 border border-green-100' 
-                          : booking.status === 'completed' 
+                          : normStatus === 'completed' 
                             ? 'bg-emerald-50 border border-emerald-100' 
                             : 'bg-orange-50 border border-orange-100'
                       }`}>
                         <Typography 
                           variant="caption" 
                           className={`${
-                            booking.status === 'confirmed' || booking.status === 'accepted'
+                            isConfirmedLike
                               ? 'text-green-700' 
-                              : booking.status === 'completed' 
+                              : normStatus === 'completed' 
                                 ? 'text-emerald-700' 
                                 : 'text-orange-700'
                           } font-outfit-bold text-[11px]`} 
@@ -955,19 +983,19 @@ export default function BookingsScreen() {
                       <View className="flex-row items-center">
                         <Ionicons name="calendar-outline" size={16} color="#6B7280" className="mr-2" />
                         <Typography variant="body2" color="text" className="font-outfit">
-                          {booking.slot?.date || booking.date || (booking.createdAt ? new Date(booking.createdAt).toLocaleDateString() : 'Scheduled')}
+                          {displayDate}
                         </Typography>
                       </View>
                       <View className="flex-row items-center">
                         <Ionicons name="time-outline" size={16} color="#6B7280" className="mr-2" />
                         <Typography variant="body2" color="text" className="font-outfit">
-                          {booking.slot?.startTime ? `${booking.slot.startTime} - ${booking.slot.endTime}` : (booking.time || booking.startTime || 'Scheduled Time')}
+                          {displayTime}
                         </Typography>
                       </View>
                     </View>
 
                     <View className="flex-row justify-between items-center mt-1 pt-2 border-t border-gray-50">
-                      {booking.attendanceOtp && (booking.status === 'confirmed' || booking.status === 'accepted') ? (
+                      {booking.attendanceOtp && isConfirmedLike ? (
                         <View className="bg-orange-50 px-3 py-1.5 rounded-xl border border-orange-200 flex-row items-center">
                           <Ionicons name="key-outline" size={13} color="#FF5100" className="mr-1.5" />
                           <Typography variant="caption" className="text-orange-900 font-bold font-outfit-bold text-xs tracking-wider">
