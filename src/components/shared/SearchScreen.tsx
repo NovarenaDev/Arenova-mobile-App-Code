@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query';
 import { api } from '@/services/api';
 import { useAuthStore, showThemedModal } from '@/store';
 import { formatMinimalCoachLocation } from '@/utils/locationFormat';
+import { appendParticipantQueryParams } from '@/utils/participantParams';
 import * as Location from 'expo-location';
 
 interface CoachItem {
@@ -47,6 +48,17 @@ export default function FindCoachScreen() {
   const [areaLabel, setAreaLabel] = useState<string>('Detecting location...');
   const [gpsDenied, setGpsDenied] = useState(false);
   const [selectedParticipantId, setSelectedParticipantId] = useState<string>('self');
+  const [selectedParticipantIds, setSelectedParticipantIds] = useState<string[]>(['self']);
+  const toggleParticipantFilter = (pid: string) => {
+    setSelectedParticipantIds((prev) => {
+      const exists = prev.includes(pid);
+      const next = exists
+        ? (prev.length > 1 ? prev.filter((x) => x !== pid) : prev)
+        : [...prev, pid];
+      setSelectedParticipantId(next[0] || 'self');
+      return next;
+    });
+  };
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [selectedStartTime, setSelectedStartTime] = useState<string>('');
   const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
@@ -188,7 +200,7 @@ export default function FindCoachScreen() {
   const [nearbyFallbackUsed, setNearbyFallbackUsed] = useState(false);
 
   const { data: coachesResponse, isLoading, refetch, isRefetching } = useQuery({
-    queryKey: ['coaches', activeFilter, searchQuery, coords?.lat, coords?.lng, selectedParticipantId, selectedDate, selectedStartTime, activeSportsApi.length],
+    queryKey: ['coaches', activeFilter, searchQuery, coords?.lat, coords?.lng, selectedParticipantIds.join(','), selectedDate, selectedStartTime, activeSportsApi.length],
     queryFn: async () => {
       setNearbyFallbackUsed(false);
       if (coords) {
@@ -197,24 +209,26 @@ export default function FindCoachScreen() {
             ? [activeFilter]
             : (activeSportsApi.length > 0 ? activeSportsApi : ['Badminton', 'Tennis', 'Cricket', 'Football', 'Pickleball']);
 
-          const commonParams: any = {
-            lat: coords.lat,
-            lng: coords.lng,
-            offset: 0,
-            limit: 20,
-          };
-          if (selectedDate) {
-            commonParams.date = selectedDate;
-            if (selectedStartTime) {
-              commonParams.startTime = selectedStartTime;
-            }
-          }
-          if (user?.role === 'parent' && selectedParticipantId && selectedParticipantId !== 'self') {
-            commonParams.participantId = selectedParticipantId;
-          }
-
           const results = await Promise.allSettled(
-            sportsToQuery.map((sp) => api.get('/v3/coaches', { params: { ...commonParams, sport: sp } }))
+            sportsToQuery.map((sp) => {
+              const qs = new URLSearchParams({
+                lat: String(coords.lat),
+                lng: String(coords.lng),
+                sport: sp,
+                offset: '0',
+                limit: '20',
+              });
+              if (selectedDate) {
+                qs.set('date', selectedDate);
+                if (selectedStartTime) {
+                  qs.set('startTime', selectedStartTime);
+                }
+              }
+              if (user?.role === 'parent') {
+                appendParticipantQueryParams(qs, selectedParticipantIds, user?.id);
+              }
+              return api.get(`/v3/coaches?${qs.toString()}`);
+            })
           );
 
           const mergedV3: any[] = [];
@@ -417,25 +431,30 @@ export default function FindCoachScreen() {
           <View className="mt-3 pt-3 border-t border-gray-100">
             {user?.role === 'parent' && (
               <View className="mb-2.5">
-                <Typography variant="caption" color="muted" weight="bold" className="text-[10px] uppercase mb-1.5">
-                  Booking For
-                </Typography>
+                <View className="flex-row items-center justify-between mb-1.5">
+                  <Typography variant="caption" color="muted" weight="bold" className="text-[10px] uppercase">
+                    Booking For
+                  </Typography>
+                  <Typography variant="caption" color="muted" className="text-[10px]">
+                    {selectedParticipantIds.length >= 2 ? `${selectedParticipantIds.length} Selected • Group` : 'Multi-select for Group'}
+                  </Typography>
+                </View>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                   <TouchableOpacity
-                    onPress={() => setSelectedParticipantId('self')}
-                    className={`px-3 py-1 rounded-full mr-2 border ${selectedParticipantId === 'self' ? 'bg-[#FF5100] border-[#FF5100]' : 'bg-gray-50 border-gray-200'}`}
+                    onPress={() => toggleParticipantFilter('self')}
+                    className={`px-3 py-1 rounded-full mr-2 border ${selectedParticipantIds.includes('self') ? 'bg-[#FF5100] border-[#FF5100]' : 'bg-gray-50 border-gray-200'}`}
                   >
-                    <Typography variant="caption" weight="bold" className={selectedParticipantId === 'self' ? 'text-white text-[11px]' : 'text-gray-700 text-[11px]'}>
+                    <Typography variant="caption" weight="bold" className={selectedParticipantIds.includes('self') ? 'text-white text-[11px]' : 'text-gray-700 text-[11px]'}>
                       Myself
                     </Typography>
                   </TouchableOpacity>
                   {childrenList.map((child: any) => {
                     const cid = String(child._id || child.id);
-                    const isSel = selectedParticipantId === cid;
+                    const isSel = selectedParticipantIds.includes(cid);
                     return (
                       <TouchableOpacity
                         key={cid}
-                        onPress={() => setSelectedParticipantId(cid)}
+                        onPress={() => toggleParticipantFilter(cid)}
                         className={`px-3 py-1 rounded-full mr-2 border ${isSel ? 'bg-[#FF5100] border-[#FF5100]' : 'bg-gray-50 border-gray-200'}`}
                       >
                         <Typography variant="caption" weight="bold" className={isSel ? 'text-white text-[11px]' : 'text-gray-700 text-[11px]'}>
@@ -562,11 +581,18 @@ export default function FindCoachScreen() {
             const expNum = Number(coach.experience ?? prof.experience ?? stats.experience ?? 0);
             const experienceDisplay = coach.exp || prof.exp || (expNum > 0 ? `${expNum} Yrs Exp` : 'Coach');
             const city = formatMinimalCoachLocation(coach);
-            const price = Number(
-              (typeof coach.pricePaise === 'number' ? Math.round(coach.pricePaise / 100) : undefined) ??
-              coach.individualPrice ?? coach.pricePerSession ?? coach.fee ?? coach.requestedIndividualPrice ??
-              prof.individualPrice ?? prof.pricePerSession ?? prof.fee ?? prof.requestedIndividualPrice ?? 0
+            const isGroupSearch = user?.role === 'parent' && selectedParticipantIds.length >= 2;
+            const groupPrice = Number(
+              (typeof coach.groupPricePerPersonPaise === 'number' ? Math.round(coach.groupPricePerPersonPaise / 100) : undefined) ??
+              coach.groupPricePerPerson ?? prof.groupPricePerPerson ?? 0
             );
+            const price = isGroupSearch && groupPrice > 0
+              ? groupPrice
+              : Number(
+                  (typeof coach.pricePaise === 'number' ? Math.round(coach.pricePaise / 100) : undefined) ??
+                  coach.individualPrice ?? coach.pricePerSession ?? coach.fee ?? coach.requestedIndividualPrice ??
+                  prof.individualPrice ?? prof.pricePerSession ?? prof.fee ?? prof.requestedIndividualPrice ?? 0
+                );
             const finStatus = String(coach.financialEligibilityStatus || prof.financialEligibilityStatus || '').toUpperCase();
             const isNotLiveYet = (Boolean(finStatus) && finStatus !== 'ELIGIBLE_LIVE') || (Boolean(coords) && !coach._fromV3);
 
@@ -593,7 +619,8 @@ export default function FindCoachScreen() {
                       lng: coords ? String(coords.lng) : undefined,
                       date: selectedDate || undefined,
                       startTime: selectedStartTime || undefined,
-                      participantId: (user?.role === 'parent' && selectedParticipantId !== 'self') ? selectedParticipantId : undefined,
+                      participantId: (user?.role === 'parent' && selectedParticipantIds.length === 1 && selectedParticipantIds[0] !== 'self') ? selectedParticipantIds[0] : undefined,
+                      participantIds: (user?.role === 'parent' && selectedParticipantIds.length >= 2) ? selectedParticipantIds.join(',') : undefined,
                     }
                   });
                 }}
@@ -655,7 +682,7 @@ export default function FindCoachScreen() {
                     ) : price > 0 ? (
                       <View className="bg-orange-100 px-2.5 py-0.5 rounded-md">
                         <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-[11px]">
-                          ₹{price} / session
+                          ₹{price} / {isGroupSearch ? 'person' : 'session'}
                         </Typography>
                       </View>
                     ) : (

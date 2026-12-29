@@ -11,6 +11,7 @@ import { useAuthStore, showThemedModal } from '@/store';
 import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
 import { inferIndianStateCode } from '@/utils/customerCommunities';
 import { calculateDistanceKm } from '@/utils/customerCommunities';
+import { buildParticipantJsonBody } from '@/utils/participantParams';
 
 export default function PaymentScreen() {
   const insets = useSafeAreaInsets();
@@ -183,35 +184,25 @@ export default function PaymentScreen() {
     convenienceFeePaise: number;
     platformGstPaise: number;
     totalPayablePaise: number;
+    groupPricePerPersonPaise?: number;
+    participantCount?: number;
+    participants?: Array<{ id?: string; name?: string }>;
     quoteExpiresAt?: string;
   } | null>(null);
-  const [v3Quotes, setV3Quotes] = useState<Array<{
-    participantId?: string;
-    quoteToken: string;
-    coachingPaise: number;
-    convenienceFeePaise: number;
-    platformGstPaise: number;
-    totalPayablePaise: number;
-    quoteExpiresAt?: string;
-  }>>([]);
-  const activeQuoteIdxRef = React.useRef<number>(0);
-  const confirmedBookingIdsRef = React.useRef<string[]>([]);
   const [directCheckoutUnavailableMsg, setDirectCheckoutUnavailableMsg] = useState<string | null>(null);
 
-  const targetParticipants = React.useMemo(() => {
-    const list: Array<{ participantId?: string; label: string }> = [];
-    if (includeSelf === 'true') {
-      list.push({ label: 'Myself' });
+  const participantJsonBody = React.useMemo(() => {
+    const selectedIds: string[] = [];
+    if (includeSelf === 'true') selectedIds.push('self');
+    if (childIds) {
+      for (const cid of childIds.split(',').filter(Boolean)) {
+        selectedIds.push(cid);
+      }
+    } else if (childId) {
+      selectedIds.push(childId);
     }
-    const childList = childIds ? childIds.split(',').filter(Boolean) : [];
-    for (const cid of childList) {
-      list.push({ participantId: cid, label: 'Child' });
-    }
-    if (list.length === 0) {
-      list.push({ participantId: childId || undefined, label: studentName || 'Player' });
-    }
-    return list;
-  }, [includeSelf, childIds, childId, studentName]);
+    return buildParticipantJsonBody(selectedIds, user?.id);
+  }, [includeSelf, childIds, childId, user?.id]);
 
   const initialPinMatch = String(location || '').match(/\b\d{6}\b/);
   const [billingAddr, setBillingAddr] = useState<string>(String(location || venueName || '12 Main Road').trim());
@@ -229,48 +220,36 @@ export default function PaymentScreen() {
     let mounted = true;
     (async () => {
       try {
-        const quoteResults = await Promise.all(
-          targetParticipants.map(async (tp) => {
-            const res = await api.post('/v3/bookings/quote', {
-              coachId,
-              savedCommunityId,
-              ...(tp.participantId ? { participantId: tp.participantId } : {}),
-              sport: coachSport || 'Badminton',
-              date,
-              startTime: rawStartTime,
-              lat: Number(lat),
-              lng: Number(lng),
-              billingPurpose: 'PERSONAL',
-              billingAddress: {
-                address: billingAddr.trim(),
-                city: billingCity.trim(),
-                stateCode: billingStateCode.trim(),
-                postalCode: billingPin.trim(),
-              },
-            });
-            const d = res.data?.data || res.data;
-            const pb = d?.priceBreakdown || d || {};
-            if (!d?.quoteToken) throw new Error('Quote token missing');
-            return {
-              participantId: tp.participantId,
-              quoteToken: d.quoteToken,
-              coachingPaise: Number(pb.coachingPaise ?? d.coachingPaise ?? 0),
-              convenienceFeePaise: Number(pb.convenienceFeePaise ?? d.convenienceFeePaise ?? 0),
-              platformGstPaise: Number(pb.platformGstPaise ?? d.platformGstPaise ?? 0),
-              totalPayablePaise: Number(pb.totalPayablePaise ?? d.totalPayablePaise ?? d.amountPaise ?? 0),
-              quoteExpiresAt: d.quoteExpiresAt,
-            };
-          })
-        );
-        if (mounted && quoteResults.length > 0) {
-          setV3Quotes(quoteResults);
+        const res = await api.post('/v3/bookings/quote', {
+          coachId,
+          savedCommunityId,
+          ...participantJsonBody,
+          sport: coachSport || 'Badminton',
+          date,
+          startTime: rawStartTime,
+          lat: Number(lat),
+          lng: Number(lng),
+          billingPurpose: 'PERSONAL',
+          billingAddress: {
+            address: billingAddr.trim(),
+            city: billingCity.trim(),
+            stateCode: billingStateCode.trim(),
+            postalCode: billingPin.trim(),
+          },
+        });
+        const d = res.data?.data || res.data;
+        const pb = d?.priceBreakdown || d || {};
+        if (mounted && d?.quoteToken) {
           setV3Quote({
-            quoteToken: quoteResults[0].quoteToken,
-            coachingPaise: quoteResults.reduce((s, q) => s + q.coachingPaise, 0),
-            convenienceFeePaise: quoteResults.reduce((s, q) => s + q.convenienceFeePaise, 0),
-            platformGstPaise: quoteResults.reduce((s, q) => s + q.platformGstPaise, 0),
-            totalPayablePaise: quoteResults.reduce((s, q) => s + q.totalPayablePaise, 0),
-            quoteExpiresAt: quoteResults[0].quoteExpiresAt,
+            quoteToken: d.quoteToken,
+            coachingPaise: Number(pb.coachingPaise ?? d.coachingPaise ?? 0),
+            convenienceFeePaise: Number(pb.convenienceFeePaise ?? d.convenienceFeePaise ?? 0),
+            platformGstPaise: Number(pb.platformGstPaise ?? d.platformGstPaise ?? 0),
+            totalPayablePaise: Number(pb.totalPayablePaise ?? d.totalPayablePaise ?? d.amountPaise ?? 0),
+            groupPricePerPersonPaise: typeof d.groupPricePerPersonPaise === 'number' ? d.groupPricePerPersonPaise : undefined,
+            participantCount: typeof d.participantCount === 'number' ? d.participantCount : undefined,
+            participants: Array.isArray(d.participants) ? d.participants : undefined,
+            quoteExpiresAt: d.quoteExpiresAt,
           });
           setDirectCheckoutUnavailableMsg(null);
         }
@@ -286,7 +265,7 @@ export default function PaymentScreen() {
       }
     })();
     return () => { mounted = false; };
-  }, [savedCommunityId, coachId, rawStartTime, occurrenceId, lat, lng, targetParticipants, coachSport, date, billingAddr, billingCity, billingStateCode, billingPin]);
+  }, [savedCommunityId, coachId, rawStartTime, occurrenceId, lat, lng, participantJsonBody, coachSport, date, billingAddr, billingCity, billingStateCode, billingPin]);
 
   React.useEffect(() => {
     if (!occurrenceId || (!holdInfo?.orderId && !holdInfo?.holdId)) return;
@@ -381,14 +360,11 @@ export default function PaymentScreen() {
         return;
       }
 
-      if (v3Quotes.length > 0 && savedCommunityId && coachId && rawStartTime) {
-        activeQuoteIdxRef.current = 0;
-        confirmedBookingIdsRef.current = [];
-        const currentQ = v3Quotes[0];
+      if (v3Quote?.quoteToken && savedCommunityId && coachId && rawStartTime) {
         const v3OrderRes = await api.post('/v3/bookings/orders', {
           coachId,
           savedCommunityId,
-          ...(currentQ.participantId ? { participantId: currentQ.participantId } : {}),
+          ...participantJsonBody,
           sport: coachSport || 'Badminton',
           date,
           startTime: rawStartTime,
@@ -401,9 +377,9 @@ export default function PaymentScreen() {
             stateCode: billingStateCode.trim(),
             postalCode: billingPin.trim(),
           },
-          quoteToken: currentQ.quoteToken,
+          quoteToken: v3Quote.quoteToken,
           facilityConfirmed: true,
-          idempotencyKey: v3Quotes.length > 1 ? `${idempotencyKey}_p0` : idempotencyKey,
+          idempotencyKey,
         });
         const v3Data = v3OrderRes.data?.data || v3OrderRes.data;
         setHoldInfo({
@@ -413,7 +389,6 @@ export default function PaymentScreen() {
           expiresAt: v3Data.expiresAt,
         });
         if (v3Data.status === 'CONFIRMED' && v3Data.bookingId) {
-          confirmedBookingIdsRef.current.push(v3Data.bookingId);
           setIsProcessing(false);
           payInFlightRef.current = false;
           router.push({
@@ -421,21 +396,21 @@ export default function PaymentScreen() {
             params: {
               bookingId: v3Data.bookingId,
               coachName: coachName || 'Coach',
-              studentName: studentName || 'Attendee',
+              studentName: v3Quote.participants?.map((p) => p.name).filter(Boolean).join(', ') || studentName || 'Attendee',
               sport: coachSport || 'Sports',
               sessionTitle: sessionTitle || `${coachSport || 'Sports'} Coaching`,
               date: date || 'Scheduled Date',
               time: time || 'Time TBD',
               location: location || '',
               venueName: venueName || '',
-              amount: String(v3Data.amountPaise ? Math.round(v3Data.amountPaise / 100) : computedTotal),
+              amount: String(v3Data.amountPaise ? (v3Data.amountPaise / 100).toFixed(2) : computedTotal),
             }
           });
           return;
         }
         setRazorpayOrder({
           orderId: v3Data.orderId,
-          amount: v3Data.amountPaise || currentQ.totalPayablePaise,
+          amount: v3Data.amountPaise || v3Quote.totalPayablePaise,
           keyId: v3Data.gatewayKeyId || RAZORPAY_KEY_ID,
           currency: v3Data.currency || 'INR',
         });
@@ -580,7 +555,7 @@ export default function PaymentScreen() {
       const freshQuoteRes = await api.post('/v3/bookings/quote', {
         coachId,
         savedCommunityId,
-        ...(childId ? { participantId: childId } : {}),
+        ...participantJsonBody,
         sport: coachSport || 'Badminton',
         date,
         startTime: rawStartTime,
@@ -605,13 +580,16 @@ export default function PaymentScreen() {
         convenienceFeePaise: Number(fqPb.convenienceFeePaise ?? fq.convenienceFeePaise ?? 0),
         platformGstPaise: Number(fqPb.platformGstPaise ?? fq.platformGstPaise ?? 0),
         totalPayablePaise: Number(fqPb.totalPayablePaise ?? fq.totalPayablePaise ?? fq.amountPaise ?? 0),
+        groupPricePerPersonPaise: typeof fq.groupPricePerPersonPaise === 'number' ? fq.groupPricePerPersonPaise : undefined,
+        participantCount: typeof fq.participantCount === 'number' ? fq.participantCount : undefined,
+        participants: Array.isArray(fq.participants) ? fq.participants : undefined,
         quoteExpiresAt: fq.quoteExpiresAt,
       });
 
       const v3OrderRes = await api.post('/v3/bookings/orders', {
         coachId,
         savedCommunityId,
-        ...(childId ? { participantId: childId } : {}),
+        ...participantJsonBody,
         sport: coachSport || 'Badminton',
         date,
         startTime: rawStartTime,
@@ -699,57 +677,36 @@ export default function PaymentScreen() {
         setIsProcessing(true);
 
         if (v3Quote?.quoteToken) {
-          const v3VerifyRes = await api.post('/v3/bookings/verify-payment', {
+          const verifyBody = {
             razorpay_order_id: data.razorpay_order_id || razorpayOrder?.orderId,
             razorpay_payment_id: data.razorpay_payment_id,
             razorpay_signature: data.razorpay_signature,
-          });
+          };
+          let v3VerifyRes;
+          try {
+            v3VerifyRes = await api.post('/v3/bookings/verify-payment', verifyBody);
+          } catch (verifyErr: any) {
+            const vStatus = verifyErr?.response?.status;
+            const vCode = verifyErr?.response?.data?.code || verifyErr?.response?.data?.errorCode || '';
+            if (vStatus === 503 && vCode === 'PAYMENT_PROVIDER_UNAVAILABLE') {
+              await new Promise((r) => setTimeout(r, 750));
+              v3VerifyRes = await api.post('/v3/bookings/verify-payment', verifyBody);
+            } else {
+              throw verifyErr;
+            }
+          }
           const v3Data = v3VerifyRes.data?.data || v3VerifyRes.data;
           const resolvedBookingId = v3Data?.bookingId || v3Data?._id || v3Data?.id || '';
-          if (resolvedBookingId) {
-            confirmedBookingIdsRef.current.push(resolvedBookingId);
-          }
-
-          const nextIdx = activeQuoteIdxRef.current + 1;
-          if (nextIdx < v3Quotes.length) {
-            activeQuoteIdxRef.current = nextIdx;
-            const nextQ = v3Quotes[nextIdx];
-            const nextOrderRes = await api.post('/v3/bookings/orders', {
-              coachId,
-              savedCommunityId,
-              ...(nextQ.participantId ? { participantId: nextQ.participantId } : {}),
-              sport: coachSport || 'Badminton',
-              date,
-              startTime: rawStartTime,
-              lat: Number(lat),
-              lng: Number(lng),
-              billingPurpose: 'PERSONAL',
-              billingAddress: {
-                address: billingAddr.trim(),
-                city: billingCity.trim(),
-                stateCode: billingStateCode.trim(),
-                postalCode: billingPin.trim(),
-              },
-              quoteToken: nextQ.quoteToken,
-              facilityConfirmed: true,
-              idempotencyKey: `${idempotencyKey}_p${nextIdx}`,
-            });
-            const nextOrderData = nextOrderRes.data?.data || nextOrderRes.data;
-            setHoldInfo({
-              holdId: nextOrderData.reservationId || nextOrderData.holdId,
-              orderId: nextOrderData.orderId,
-              status: nextOrderData.status,
-              expiresAt: nextOrderData.expiresAt,
-            });
-            setRazorpayOrder({
-              orderId: nextOrderData.orderId,
-              amount: nextOrderData.amountPaise || nextQ.totalPayablePaise,
-              keyId: nextOrderData.gatewayKeyId || RAZORPAY_KEY_ID,
-              currency: nextOrderData.currency || 'INR',
-            });
+          if (v3Data?.status !== 'CONFIRMED' || !resolvedBookingId) {
             setIsProcessing(false);
-            setIsRazorpayModalVisible(true);
             payInFlightRef.current = false;
+            showThemedModal({
+              title: 'Payment Confirmation Pending',
+              message: 'Your payment is being verified. Please check your booking status in Activity before retrying.',
+              variant: 'warning',
+              iconName: 'time-outline',
+              confirmText: 'OK',
+            });
             return;
           }
 
@@ -762,16 +719,16 @@ export default function PaymentScreen() {
           router.push({
             pathname: '/booking-confirmed',
             params: {
-              bookingId: confirmedBookingIdsRef.current[0] || resolvedBookingId,
+              bookingId: resolvedBookingId,
               coachName: coachName || 'Coach',
-              studentName: studentName || 'Attendee',
+              studentName: v3Quote.participants?.map((p) => p.name).filter(Boolean).join(', ') || studentName || 'Attendee',
               sport: coachSport || 'Sports',
               sessionTitle: sessionTitle || `${coachSport || 'Sports'} Coaching`,
               date: date || 'Scheduled Date',
               time: time || 'Time TBD',
               location: location || '',
               venueName: venueName || '',
-              amount: computedTotal.toString(),
+              amount: v3Quote.totalPayablePaise ? (v3Quote.totalPayablePaise / 100).toFixed(2) : computedTotal.toString(),
               txnId: data.razorpay_payment_id,
             }
           });
@@ -1364,8 +1321,10 @@ export default function PaymentScreen() {
           <View className="flex-row items-start pt-1">
             <Ionicons name="people-outline" size={14} color="#0F2C59" style={{ marginTop: 2 }} />
             <Typography variant="caption" color="secondary" weight="semibold" className="font-outfit-semibold text-[12px] ml-1.5 flex-1">
-              {parsedAttendees > 1 ? `Attendees (${parsedAttendees}): ` : 'Attendee: '}
-              {studentName || 'Player'}
+              {(v3Quote?.participantCount ?? parsedAttendees) > 1
+                ? `Attendees (${v3Quote?.participantCount ?? parsedAttendees}): `
+                : 'Attendee: '}
+              {v3Quote?.participants?.map((p) => p.name).filter(Boolean).join(', ') || studentName || 'Player'}
             </Typography>
           </View>
         </View>
@@ -1427,11 +1386,20 @@ export default function PaymentScreen() {
             </Typography>
           </View>
           <View className="flex-row justify-between items-center mb-2">
-            <Typography variant="body2" color="text" className="font-outfit text-[13px]">
-              {sessionType === 'group' ? `Group Session (${parsedAttendees} ${parsedAttendees === 1 ? 'Player' : 'Players'})` : 'Individual 1-on-1 Session'}
-            </Typography>
+            <View className="flex-1 mr-2">
+              <Typography variant="body2" color="text" className="font-outfit text-[13px]">
+                {sessionType === 'group' || (v3Quote?.participantCount ?? parsedAttendees) > 1
+                  ? `Group Session (${v3Quote?.participantCount ?? parsedAttendees} Players)`
+                  : 'Individual 1-on-1 Session'}
+              </Typography>
+              {v3Quote?.groupPricePerPersonPaise && (v3Quote?.participantCount ?? parsedAttendees) > 1 ? (
+                <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+                  ₹{(v3Quote.groupPricePerPersonPaise / 100).toFixed(2)} per person × {v3Quote.participantCount ?? parsedAttendees}
+                </Typography>
+              ) : null}
+            </View>
             <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px]">
-              ₹{v3Quote ? Math.round(v3Quote.coachingPaise / 100) : (parsedAttendees > 1 && parsedUnitPrice > 0 ? `${parsedUnitPrice} × ${parsedAttendees} = ₹${computedTotal}` : computedTotal)}
+              ₹{v3Quote ? (v3Quote.coachingPaise / 100).toFixed(2) : (parsedAttendees > 1 && parsedUnitPrice > 0 ? `${parsedUnitPrice} × ${parsedAttendees} = ₹${computedTotal}` : computedTotal)}
             </Typography>
           </View>
           {v3Quote ? (
@@ -1443,7 +1411,7 @@ export default function PaymentScreen() {
                 </Typography>
               </View>
               <View className="flex-row justify-between items-center mb-3">
-                <Typography variant="body2" color="text" className="font-outfit text-[13px]">Platform GST</Typography>
+                <Typography variant="body2" color="text" className="font-outfit text-[13px]">GST on Convenience Fee</Typography>
                 <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold text-[13px]">
                   ₹{(v3Quote.platformGstPaise / 100).toFixed(2)}
                 </Typography>
@@ -1463,14 +1431,6 @@ export default function PaymentScreen() {
               ₹{v3Quote ? (v3Quote.totalPayablePaise / 100).toFixed(2) : computedTotal}
             </Typography>
           </View>
-          {v3Quote && parsedAttendees > 1 && parsedUnitPrice > 0 && Math.round(v3Quote.coachingPaise / 100) <= parsedUnitPrice ? (
-            <View className="mt-2.5 p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex-row items-start">
-              <Ionicons name="information-circle-outline" size={15} color="#B45309" style={{ marginTop: 1 }} />
-              <Typography variant="caption" className="font-outfit text-[11px] text-amber-800 ml-1.5 flex-1">
-                You selected {parsedAttendees} players ({studentName}). The payment gateway currently bills 1 participant per checkout (₹{(v3Quote.totalPayablePaise / 100).toFixed(2)}). Complete this booking, then book the next player separately.
-              </Typography>
-            </View>
-          ) : null}
         </View>
 
         {savedCommunityId && !savedCommunityId.startsWith('comm_') ? (
@@ -1584,10 +1544,10 @@ export default function PaymentScreen() {
               <Ionicons name="lock-closed-outline" size={18} color="#FFFFFF" />
               <Typography variant="subtitle1" color="white" weight="bold" className="font-outfit-bold text-[16px] ml-2">
                 {selectedPaymentMethod === 'qr'
-                  ? `Show QR Code to Pay ₹${computedTotal}`
+                  ? `Show QR Code to Pay ₹${v3Quote ? (v3Quote.totalPayablePaise / 100).toFixed(2) : computedTotal}`
                   : selectedPaymentMethod === 'upi_id'
-                  ? `Send UPI Request ₹${computedTotal}`
-                  : `Pay Now ₹${computedTotal}`}
+                  ? `Send UPI Request ₹${v3Quote ? (v3Quote.totalPayablePaise / 100).toFixed(2) : computedTotal}`
+                  : `Pay Now ₹${v3Quote ? (v3Quote.totalPayablePaise / 100).toFixed(2) : computedTotal}`}
               </Typography>
             </>
           )}

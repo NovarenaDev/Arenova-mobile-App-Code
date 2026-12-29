@@ -588,12 +588,13 @@ export default function CoachActivityScreen() {
             {replacementProposals.map((prop: any) => {
               const propId = prop.sessionId || prop.bookingId || prop._id || prop.id;
               const amountPaise = Number(prop.amountPaise ?? prop.coachingAmountPaise ?? 0);
-              const amountRs = amountPaise > 0 ? `₹${Math.round(amountPaise / 100)}` : 'Standard rate';
+              const amountRs = amountPaise > 0 ? `₹${(amountPaise / 100).toFixed(2)}` : 'Standard rate';
+              const propCount = Number(prop.participantCount || 0);
               return (
                 <View key={propId} className="bg-amber-50 border border-amber-200 rounded-2xl p-3.5 mb-2.5">
                   <View className="flex-row justify-between items-center mb-1">
                     <Typography variant="subtitle2" weight="bold" className="text-amber-900 font-outfit-bold">
-                      {prop.sport || 'Coaching'} • {prop.city || 'Community'}
+                      {prop.sport || 'Coaching'}{propCount > 1 ? ` (${propCount} Players)` : ''} • {prop.city || 'Community'}
                     </Typography>
                     <Typography variant="caption" weight="bold" className="text-amber-800">
                       {amountRs}

@@ -57,7 +57,7 @@ export default function PublicCoachProfileScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user } = useAuthStore();
-  const { id, coachId, sport: paramSport } = useLocalSearchParams<{ id?: string; coachId?: string; sport?: string }>();
+  const { id, coachId, sport: paramSport, participantId: paramParticipantId, participantIds: paramParticipantIds } = useLocalSearchParams<{ id?: string; coachId?: string; sport?: string; participantId?: string; participantIds?: string }>();
   const targetCoachId = id || coachId;
 
   const [activeTab, setActiveTab] = useState<'about' | 'reviews' | 'pricing'>('about');
@@ -227,6 +227,8 @@ export default function PublicCoachProfileScreen() {
         sport: coachSport,
         lat: coords ? String(coords.lat) : undefined,
         lng: coords ? String(coords.lng) : undefined,
+        participantId: paramParticipantId,
+        participantIds: paramParticipantIds,
       }
     });
   };

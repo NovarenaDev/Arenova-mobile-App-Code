@@ -389,6 +389,12 @@ export const resolveSessionLocation = (session: any, coachUser?: any): string =>
 
 export const resolveStudentName = (session: any): string => {
   if (!session) return 'Student';
+  if (Array.isArray(session.participants) && session.participants.length > 0) {
+    const names = session.participants
+      .map((p: any) => (typeof p === 'string' ? p : p?.name))
+      .filter((n: any) => typeof n === 'string' && n.trim().length > 0);
+    if (names.length > 0) return names.join(', ');
+  }
   return (
     session.participantName ||
     session.studentName ||

@@ -10,6 +10,7 @@ import { api } from '@/services/api';
 import { useAuthStore, showThemedModal } from '@/store';
 import { resolveSessionSport, resolveSessionTitle } from '@/utils/sessionFormatter';
 import { formatMinimalCoachLocation } from '@/utils/locationFormat';
+import { appendParticipantQueryParams } from '@/utils/participantParams';
 import * as Location from 'expo-location';
 import {
   CustomerCommunity,
@@ -39,11 +40,12 @@ export default function SelectDateScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { user, children: storeChildren } = useAuthStore();
-  const { coachId, sport: paramSport, date: paramDate, participantId: paramParticipantId, lat: paramLat, lng: paramLng, venueId: paramVenueId, venueName: paramVenueName, venueCity: paramVenueCity, venueAddress: paramVenueAddress } = useLocalSearchParams<{
+  const { coachId, sport: paramSport, date: paramDate, participantId: paramParticipantId, participantIds: paramParticipantIds, lat: paramLat, lng: paramLng, venueId: paramVenueId, venueName: paramVenueName, venueCity: paramVenueCity, venueAddress: paramVenueAddress } = useLocalSearchParams<{
     coachId?: string;
     sport?: string;
     date?: string;
     participantId?: string;
+    participantIds?: string;
     lat?: string;
     lng?: string;
     venueId?: string;
@@ -298,6 +300,14 @@ export default function SelectDateScreen() {
   useEffect(() => {
     if (playersList.length === 0) return;
     if (!selectedPlayerId) {
+      const parsedMulti = paramParticipantIds
+        ? paramParticipantIds.split(',').map((s) => s.trim()).filter((id) => playersList.some((p) => p.id === id))
+        : [];
+      if (parsedMulti.length > 0) {
+        setSelectedPlayerId(parsedMulti[0]);
+        setSelectedPlayerIds(parsedMulti);
+        return;
+      }
       const matched = paramParticipantId
         ? playersList.find((p) => p.id === paramParticipantId)
         : null;
@@ -307,7 +317,7 @@ export default function SelectDateScreen() {
     } else if (selectedPlayerIds.length === 0) {
       setSelectedPlayerIds([selectedPlayerId]);
     }
-  }, [playersList, selectedPlayerId, paramParticipantId]);
+  }, [playersList, selectedPlayerId, paramParticipantId, paramParticipantIds]);
 
   const dateStrip = useMemo(() => {
     const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -363,21 +373,23 @@ export default function SelectDateScreen() {
 
   const effectiveCoords = coords || (communities[0] ? { lat: communities[0].lat, lng: communities[0].lng } : null);
 
+  const activeAvailabilityIds = user?.role === 'parent'
+    ? (selectedPlayerIds.length > 0 ? selectedPlayerIds : (selectedPlayerId ? [selectedPlayerId] : ['self']))
+    : ['self'];
+
   const { data: v3RollingDays = [] } = useQuery({
-    queryKey: ['coachRollingV3Days', coachId, effectiveV3Sport, selectedPlayerId, effectiveCoords?.lat, effectiveCoords?.lng],
+    queryKey: ['coachRollingV3Days', coachId, effectiveV3Sport, activeAvailabilityIds.join(','), effectiveCoords?.lat, effectiveCoords?.lng],
     queryFn: async () => {
       if (!coachId || !effectiveCoords || !effectiveV3Sport) return [];
       try {
         setV3AvailabilityError(null);
-        const v3Params: any = {
-          lat: effectiveCoords.lat,
-          lng: effectiveCoords.lng,
+        const qs = new URLSearchParams({
+          lat: String(effectiveCoords.lat),
+          lng: String(effectiveCoords.lng),
           sport: effectiveV3Sport,
-        };
-        if (selectedPlayerId && selectedPlayerId !== 'self') {
-          v3Params.participantId = selectedPlayerId;
-        }
-        const res = await api.get(`/v3/coaches/${coachId}/availability`, { params: v3Params });
+        });
+        appendParticipantQueryParams(qs, activeAvailabilityIds, user?.id);
+        const res = await api.get(`/v3/coaches/${coachId}/availability?${qs.toString()}`);
         const payload = res.data?.data || res.data || {};
         const days = payload?.days || res.data?.days || [];
         if (Array.isArray(days)) {
@@ -422,7 +434,7 @@ export default function SelectDateScreen() {
   }, [v3RollingDays, paramDate]);
 
   const { data: slotsResponse, isLoading: isLoadingSlots } = useQuery({
-    queryKey: ['coachSlots', coachId, selectedDate, effectiveV3Sport, selectedPlayerId, effectiveCoords?.lat, effectiveCoords?.lng, v3RollingDays.length],
+    queryKey: ['coachSlots', coachId, selectedDate, effectiveV3Sport, activeAvailabilityIds.join(','), effectiveCoords?.lat, effectiveCoords?.lng, v3RollingDays.length],
     queryFn: async () => {
       if (!coachId || !selectedDate) return null;
       if (Array.isArray(v3RollingDays) && v3RollingDays.length > 0) {
@@ -437,16 +449,14 @@ export default function SelectDateScreen() {
       }
       if (effectiveCoords && effectiveV3Sport) {
         try {
-          const v3Params: any = {
-            lat: effectiveCoords.lat,
-            lng: effectiveCoords.lng,
+          const qs = new URLSearchParams({
+            lat: String(effectiveCoords.lat),
+            lng: String(effectiveCoords.lng),
             sport: effectiveV3Sport,
             date: selectedDate,
-          };
-          if (selectedPlayerId && selectedPlayerId !== 'self') {
-            v3Params.participantId = selectedPlayerId;
-          }
-          const v3Res = await api.get(`/v3/coaches/${coachId}/availability`, { params: v3Params });
+          });
+          appendParticipantQueryParams(qs, activeAvailabilityIds, user?.id);
+          const v3Res = await api.get(`/v3/coaches/${coachId}/availability?${qs.toString()}`);
           const payload = v3Res.data?.data || v3Res.data || {};
           const days = payload?.days || v3Res.data?.days;
           if (Array.isArray(days)) {

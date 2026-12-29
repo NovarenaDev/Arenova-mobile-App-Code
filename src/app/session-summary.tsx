@@ -737,14 +737,16 @@ export default function SessionSummaryScreen() {
                 </View>
               </View>
 
-              <View className="bg-blue-50/60 rounded-xl p-3 mb-3 flex-row items-center justify-between border border-blue-100">
-                <View className="flex-row items-center">
+              <View className="bg-blue-50/60 rounded-xl p-3 mb-3 flex-row items-start justify-between border border-blue-100">
+                <View className="flex-row items-center mr-2">
                   <Ionicons name="person-circle-outline" size={20} color="#3B82F6" className="mr-2" />
                   <Typography variant="caption" color="secondary" weight="bold" className="font-outfit-bold">
-                    {isCoach ? 'Student / Player:' : 'Attendee:'}
+                    {Number(existingBooking?.participantCount || 0) > 1
+                      ? `${isCoach ? 'Players' : 'Attendees'} (${existingBooking.participantCount}):`
+                      : (isCoach ? 'Student / Player:' : 'Attendee:')}
                   </Typography>
                 </View>
-                <Typography variant="body2" color="primary" weight="bold" className="font-outfit-bold">
+                <Typography variant="body2" color="primary" weight="bold" className="font-outfit-bold flex-1 text-right">
                   {resolvedStudentName}
                 </Typography>
               </View>
@@ -764,22 +766,64 @@ export default function SessionSummaryScreen() {
             </View>
 
             <View className="bg-white rounded-2xl p-5 mb-4 shadow-sm border border-gray-50">
-              <View className="flex-row justify-between items-center mb-3">
-                <Typography variant="body1" color="text" className="font-outfit">
-                  Coaching Session Fee
-                </Typography>
-                <Typography variant="body1" color="secondary" weight="semibold" className="font-outfit-semibold">
-                  ₹{resolvedPrice}
-                </Typography>
-              </View>
-              <View className="flex-row justify-between items-center pt-3 border-t border-gray-100">
-                <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold">
-                  Total Amount
-                </Typography>
-                <Typography variant="subtitle1" color="primary" weight="bold" className="font-outfit-bold">
-                  ₹{resolvedPrice}
-                </Typography>
-              </View>
+              {existingBooking?.priceBreakdown ? (
+                <>
+                  <View className="flex-row justify-between items-center mb-2">
+                    <View className="flex-1 mr-2">
+                      <Typography variant="body1" color="text" className="font-outfit">
+                        Coaching Session Fee
+                      </Typography>
+                      {existingBooking?.groupPricePerPersonPaise && Number(existingBooking?.participantCount || 0) > 1 ? (
+                        <Typography variant="caption" color="muted" className="font-outfit text-[11px]">
+                          ₹{(existingBooking.groupPricePerPersonPaise / 100).toFixed(2)} per person × {existingBooking.participantCount}
+                        </Typography>
+                      ) : null}
+                    </View>
+                    <Typography variant="body1" color="secondary" weight="semibold" className="font-outfit-semibold">
+                      ₹{(Number(existingBooking.priceBreakdown.coachingPaise || 0) / 100).toFixed(2)}
+                    </Typography>
+                  </View>
+                  <View className="flex-row justify-between items-center mb-2">
+                    <Typography variant="body2" color="muted" className="font-outfit">Convenience Fee</Typography>
+                    <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold">
+                      ₹{(Number(existingBooking.priceBreakdown.convenienceFeePaise || 0) / 100).toFixed(2)}
+                    </Typography>
+                  </View>
+                  <View className="flex-row justify-between items-center mb-3">
+                    <Typography variant="body2" color="muted" className="font-outfit">GST on Convenience Fee</Typography>
+                    <Typography variant="body2" color="secondary" weight="semibold" className="font-outfit-semibold">
+                      ₹{(Number(existingBooking.priceBreakdown.platformGstPaise || 0) / 100).toFixed(2)}
+                    </Typography>
+                  </View>
+                  <View className="flex-row justify-between items-center pt-3 border-t border-gray-100">
+                    <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold">
+                      Total Amount
+                    </Typography>
+                    <Typography variant="subtitle1" color="primary" weight="bold" className="font-outfit-bold">
+                      ₹{(Number(existingBooking.priceBreakdown.totalPayablePaise ?? existingBooking.amountPaise ?? 0) / 100).toFixed(2)}
+                    </Typography>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <View className="flex-row justify-between items-center mb-3">
+                    <Typography variant="body1" color="text" className="font-outfit">
+                      Coaching Session Fee
+                    </Typography>
+                    <Typography variant="body1" color="secondary" weight="semibold" className="font-outfit-semibold">
+                      ₹{resolvedPrice}
+                    </Typography>
+                  </View>
+                  <View className="flex-row justify-between items-center pt-3 border-t border-gray-100">
+                    <Typography variant="subtitle1" color="secondary" weight="bold" className="font-outfit-bold">
+                      Total Amount
+                    </Typography>
+                    <Typography variant="subtitle1" color="primary" weight="bold" className="font-outfit-bold">
+                      ₹{resolvedPrice}
+                    </Typography>
+                  </View>
+                </>
+              )}
             </View>
 
             {!isCoach && swapOfferData && (() => {
