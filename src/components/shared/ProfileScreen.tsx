@@ -504,7 +504,6 @@ export default function ProfileScreen() {
   };
 
   const standardMenuItems = [
-    { id: 'book_session', title: 'Book Another Session', icon: 'calendar-outline', route: null },
     { id: 'community', title: 'Academy Communities & Passes', icon: 'business-outline', route: '/(individual)/community' },
     { id: 'complaints', title: 'Community Complaints & Issues', icon: 'alert-circle-outline', route: '/(individual)/community?tab=complaints' },
     { id: 'tournaments', title: 'My Tournament Registrations', icon: 'trophy-outline', route: '/my-tournaments' },
@@ -514,7 +513,6 @@ export default function ProfileScreen() {
   ];
 
   const parentMenuItems = [
-    { id: 'book_session', title: 'Book Another Session', icon: 'calendar-outline', route: null },
     { id: 'community', title: 'Academy Communities & Passes', icon: 'business-outline', route: '/(parent)/community' },
     { id: 'complaints', title: 'Community Complaints & Issues', icon: 'alert-circle-outline', route: '/(parent)/community?tab=complaints' },
     { id: 'family', title: 'My Family Members', icon: 'people-outline', route: '/(parent)/family-tree' },
@@ -1289,7 +1287,8 @@ export default function ProfileScreen() {
                   weight="bold"
                   numberOfLines={1}
                   adjustsFontSizeToFit
-                  minimumFontScale={0.85}
+                  minimumFontScale={0.8}
+                  maxFontSizeMultiplier={1.15}
                   className="font-outfit-bold text-sm"
                 >
                   Cancel
@@ -1325,7 +1324,8 @@ export default function ProfileScreen() {
                   weight="bold"
                   numberOfLines={1}
                   adjustsFontSizeToFit
-                  minimumFontScale={0.85}
+                  minimumFontScale={0.8}
+                  maxFontSizeMultiplier={1.15}
                   className="font-outfit-bold text-sm"
                 >
                   Sign Out

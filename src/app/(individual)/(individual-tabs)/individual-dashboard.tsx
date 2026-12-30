@@ -22,6 +22,26 @@ import { normalizeBanners, handleBannerNavigation } from '@/utils/bannerHelpers'
 export default function IndividualDashboard() {
   const router = useRouter();
   const { user } = useAuthStore();
+  const { data: meData } = useQuery({
+    queryKey: ['authMeGreeting', user?.id],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/auth/me');
+        return res.data?.data || res.data;
+      } catch {
+        return null;
+      }
+    },
+    enabled: !user?.name?.trim(),
+    staleTime: 1000 * 60 * 5,
+  });
+  const displayFirstName = (
+    user?.name?.trim() ||
+    `${(user as any)?.firstName || ''} ${(user as any)?.lastName || ''}`.trim() ||
+    meData?.name?.trim() ||
+    `${meData?.firstName || ''} ${meData?.lastName || ''}`.trim() ||
+    'Player'
+  ).split(' ')[0];
   const insets = useSafeAreaInsets();
   const navigation = useNavigation();
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -208,12 +228,12 @@ export default function IndividualDashboard() {
 
           <View className="self-start">
             <Typography variant="h1" color="white" weight="bold" className="font-outfit-bold text-[26px]">
-              Hello, {(user?.name || 'User').split(' ')[0]} !
+              Hello, {displayFirstName}!
             </Typography>
             <View className="h-[3px] w-24 bg-[#FF5100] rounded-full mt-1" />
           </View>
           <Typography variant="caption" color="light" className="opacity-85 font-outfit text-[12px] mt-2.5">
-            Discover coaches, book sessions and track progress — all in one place.
+            Find top coaches nearby, sharpen your game, and level up every session.
           </Typography>
         </View>
 

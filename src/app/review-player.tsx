@@ -6,6 +6,7 @@ import { Typography, Button, TextInput } from '@/components/ui';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/services/api';
+import { getFriendlyApiErrorMessage } from '@/utils/apiErrors';
 
 export default function ReviewPlayerScreen() {
   const insets = useSafeAreaInsets();
@@ -76,11 +77,15 @@ export default function ReviewPlayerScreen() {
         tags: payload.tags
       };
 
-      if (payload.bookingId && !isCoachReview) {
+      if (payload.bookingId && isCoachReview) {
         try {
+          const combinedText = [
+            payload.text?.trim(),
+            payload.tags.length > 0 ? payload.tags.join(', ') : '',
+          ].filter(Boolean).join(' — ');
           const v3Res = await api.post(`/v3/bookings/${payload.bookingId}/rating`, {
             rating: payload.rating,
-            ...(payload.text?.trim() ? { text: payload.text.trim() } : {}),
+            ...(combinedText ? { text: combinedText } : {}),
           });
           return v3Res.data;
         } catch (errV3: any) {
@@ -128,7 +133,7 @@ export default function ReviewPlayerScreen() {
       });
     },
     onError: (err: any) => {
-      setSubmitError(err?.response?.data?.message || err?.message || 'Failed to submit review');
+      setSubmitError(getFriendlyApiErrorMessage(err, 'Failed to submit review. Only verified completed sessions can be rated.'));
     }
   });
 

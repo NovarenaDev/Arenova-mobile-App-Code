@@ -8,7 +8,7 @@ import { useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, RAZORPAY_KEY_ID } from '@/services/api';
 import { useAuthStore, showThemedModal } from '@/store';
-import { resolveSessionSport, resolveSessionTitle, resolveCoachName, resolveSessionDate, resolveSessionTime } from '@/utils/sessionFormatter';
+import { resolveSessionSport, resolveSessionTitle, resolveCoachName, resolveSessionDate, resolveSessionTime, isSessionTimeOver } from '@/utils/sessionFormatter';
 import { 
   getDeletedPendingTournamentIds, 
   markPendingTournamentAsDeleted, 
@@ -178,14 +178,16 @@ export default function BookingsScreen() {
 
   const allBookings = bookingsResponse?.data || [];
   const upcomingStatuses = new Set(['requested', 'accepted', 'confirmed', 'ongoing', 'checked_in', 'started', 'in_progress', 'upcoming', 'order_created']);
-  const completedStatuses = new Set(['completed', 'cancelled', 'no_show', 'refunded', 'refund_pending', 'expired']);
+  const completedStatuses = new Set(['completed', 'done', 'finished', 'ended', 'cancelled', 'canceled', 'no_show', 'refunded', 'refund_pending', 'expired']);
   const upcomingBookings = allBookings.filter((b: any) => {
     const st = String(b.status || '').toLowerCase();
-    return upcomingStatuses.has(st) || (!completedStatuses.has(st) && st !== '');
+    if (completedStatuses.has(st) || isSessionTimeOver(b)) return false;
+    return upcomingStatuses.has(st) || st !== '';
   });
-  const completedBookings = allBookings.filter((b: any) =>
-    completedStatuses.has(String(b.status || '').toLowerCase())
-  );
+  const completedBookings = allBookings.filter((b: any) => {
+    const st = String(b.status || '').toLowerCase();
+    return completedStatuses.has(st) || isSessionTimeOver(b);
+  });
   const displayBookings = activeTab === 'upcoming' ? upcomingBookings : completedBookings;
 
   const [deletedTournamentIds, setDeletedTournamentIds] = useState<string[]>([]);
@@ -1002,7 +1004,7 @@ export default function BookingsScreen() {
                             OTP: {booking.attendanceOtp}
                           </Typography>
                         </View>
-                      ) : (booking.status === 'completed' || activeTab === 'completed') ? (
+                      ) : (normStatus === 'completed' || activeTab === 'completed') ? (
                         <TouchableOpacity
                           onPress={() => router.push({
                             pathname: '/review-player',
@@ -1010,7 +1012,7 @@ export default function BookingsScreen() {
                               bookingId: booking._id || booking.id,
                               coachId: booking.coach?._id || booking.coachId || booking.coach?.id,
                               coachName: coachName,
-                              dateDisplay: booking.slot?.date || booking.date,
+                              dateDisplay: displayDate,
                               sport: resolvedSport,
                               type: 'coach'
                             }

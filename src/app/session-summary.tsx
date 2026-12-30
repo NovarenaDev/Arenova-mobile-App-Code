@@ -224,7 +224,7 @@ export default function SessionSummaryScreen() {
   const rawStatusVal = status || existingBooking?.status || (isCheckoutMode ? 'checkout' : 'requested');
   const statusParam = rawStatusVal.toString().toLowerCase().trim();
 
-  const isPaid = existingBooking?.paymentStatus === 'paid' || statusParam === 'confirmed' || statusParam === 'completed';
+  const isPaid = existingBooking?.paymentStatus === 'paid' || statusParam === 'confirmed' || statusParam === 'completed' || String(existingBooking?.status || '').toLowerCase() === 'completed';
   const isDisputed = existingBooking?.isDisputed || existingBooking?.financialHold || existingBooking?.settlementState === 'HELD';
 
   const formatDateStr = (dStr?: string) => {
@@ -1256,7 +1256,7 @@ export default function SessionSummaryScreen() {
           />
         ) : isPaid ? (
           <View className="gap-2.5">
-            {(statusParam === 'completed' || existingBooking?.status === 'completed') && (
+            {(statusParam === 'completed' || String(existingBooking?.status || '').toLowerCase() === 'completed') && (
               <TouchableOpacity
                 onPress={() => router.push({
                   pathname: '/review-player',

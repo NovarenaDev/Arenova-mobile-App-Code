@@ -16,7 +16,8 @@ import {
   resolveSessionDate, 
   resolveSessionTime, 
   resolveCoachName,
-  resolveStudentName 
+  resolveStudentName,
+  isSessionTimeOver
 } from '@/utils/sessionFormatter';
 import { normalizeBanners, handleBannerNavigation } from '@/utils/bannerHelpers';
 
@@ -84,6 +85,26 @@ export default function ParentDashboard() {
   }, []);
   const queryClient = useQueryClient();
   const { user, children: storedChildren, removeChild } = useAuthStore();
+  const { data: meData } = useQuery({
+    queryKey: ['authMeGreetingParent', user?.id],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/auth/me');
+        return res.data?.data || res.data;
+      } catch {
+        return null;
+      }
+    },
+    enabled: !user?.name?.trim(),
+    staleTime: 1000 * 60 * 5,
+  });
+  const displayFirstName = (
+    user?.name?.trim() ||
+    `${(user as any)?.firstName || ''} ${(user as any)?.lastName || ''}`.trim() ||
+    meData?.name?.trim() ||
+    `${meData?.firstName || ''} ${meData?.lastName || ''}`.trim() ||
+    'Parent'
+  ).split(' ')[0];
 
   const [activeChildFilter, setActiveChildFilter] = useState<string>('all');
   const [selectedChildForEdit, setSelectedChildForEdit] = useState<Child | null>(null);
@@ -169,8 +190,38 @@ export default function ParentDashboard() {
   const { data: bookingsResponse, isLoading: isLoadingBookings, refetch: refetchBookings } = useQuery({
     queryKey: ['parentBookings'],
     queryFn: async () => {
-      const res = await api.get('/bookings/my');
-      return res.data;
+      const merged: any[] = [];
+      const seen = new Set<string>();
+      const pushList = (list: any[]) => {
+        if (!Array.isArray(list)) return;
+        for (const item of list) {
+          const bid = String(item?._id || item?.id || '');
+          if (bid && !seen.has(bid)) {
+            seen.add(bid);
+            merged.push(item);
+          }
+        }
+      };
+
+      const [v3Up, v3Hist, legacyRes] = await Promise.allSettled([
+        api.get('/v3/bookings', { params: { scope: 'UPCOMING', limit: 20, offset: 0 } }),
+        api.get('/v3/bookings', { params: { scope: 'HISTORY', limit: 20, offset: 0 } }),
+        api.get('/bookings/my').catch(() => null),
+      ]);
+
+      if (v3Up.status === 'fulfilled') {
+        const list = v3Up.value.data?.data?.bookings || v3Up.value.data?.bookings || v3Up.value.data?.data || [];
+        pushList(list);
+      }
+      if (v3Hist.status === 'fulfilled') {
+        const list = v3Hist.value.data?.data?.bookings || v3Hist.value.data?.bookings || v3Hist.value.data?.data || [];
+        pushList(list);
+      }
+      if (legacyRes.status === 'fulfilled' && legacyRes.value?.data) {
+        const list = legacyRes.value.data?.data || legacyRes.value.data?.bookings || legacyRes.value.data || [];
+        pushList(list);
+      }
+      return { success: true, data: merged };
     }
   });
 
@@ -188,13 +239,21 @@ export default function ParentDashboard() {
   const filteredBookings = activeChildFilter === 'all' 
     ? allBookings 
     : allBookings.filter((b: any) => {
-        const cId = b.childId || b.child?._id || b.child?.id;
+        const cId = b.participantId || b.childId || b.child?._id || b.child?.id;
         const cName = selectedChild?.name;
-        if (cId === activeChildFilter) return true;
+        if (String(cId || '') === String(activeChildFilter)) return true;
+        if (Array.isArray(b.participantIds) && b.participantIds.map(String).includes(String(activeChildFilter))) return true;
+        if (Array.isArray(b.participants) && b.participants.some((p: any) => String(p?.id || p?._id || '') === String(activeChildFilter))) return true;
         if (Array.isArray(b.childIds) && b.childIds.includes(activeChildFilter)) return true;
-        if (cName && (b.childName === cName || b.studentName?.toLowerCase().includes(cName.toLowerCase()))) return true;
+        if (cName && (b.participantName === cName || b.childName === cName || b.studentName?.toLowerCase().includes(cName.toLowerCase()))) return true;
         return false;
       });
+
+  const completedHomeStatuses = new Set(['completed', 'done', 'finished', 'ended', 'cancelled', 'canceled', 'no_show', 'refunded', 'refund_pending', 'expired']);
+  const upcomingFilteredBookings = filteredBookings.filter((b: any) => {
+    const st = String(b.status || '').toLowerCase();
+    return !completedHomeStatuses.has(st) && !isSessionTimeOver(b);
+  });
 
   const effectiveBookings = filteredBookings.length > 0 ? filteredBookings : allBookings;
   const hasBookings = allBookings.length > 0;
@@ -266,12 +325,12 @@ export default function ParentDashboard() {
 
           <View className="self-start">
             <Typography variant="h1" color="white" weight="bold" className="font-outfit-bold text-[26px]">
-              Hello, {(user?.name || 'Parent').split(' ')[0]} !
+              Hello, {displayFirstName}!
             </Typography>
             <View className="h-[3px] w-24 bg-[#FF5100] rounded-full mt-1" />
           </View>
           <Typography variant="caption" color="light" className="opacity-85 font-outfit text-[12px] mt-2.5 mb-5">
-            Manage coaching, bookings and players — all in one place.
+            Discover trusted coaches, schedule family sessions, and cheer on every milestone.
           </Typography>
 
           <View className="flex-row justify-between items-center mb-3">
@@ -416,7 +475,7 @@ export default function ParentDashboard() {
               <View className="flex-row items-center">
                 <Ionicons name="time-outline" size={16} color="#FF5100" />
                 <Typography variant="h3" color="secondary" weight="bold" className="font-outfit-bold text-[18px] ml-1.5">
-                  {filteredBookings.filter((b: any) => !['cancelled', 'completed', 'refunded'].includes(String(b.status || '').toLowerCase())).length}
+                  {upcomingFilteredBookings.length}
                 </Typography>
               </View>
               <Typography variant="caption" color="muted" className="font-outfit text-[11px] mt-0.5">

@@ -61,7 +61,6 @@ export default function FindCoachScreen() {
   };
   const [selectedDate, setSelectedDate] = useState<string>('');
   const [selectedStartTime, setSelectedStartTime] = useState<string>('');
-  const [showAdvancedFilters, setShowAdvancedFilters] = useState<boolean>(false);
 
   const fetchGpsLocation = async (promptIfDenied = false) => {
     try {
@@ -83,8 +82,8 @@ export default function FindCoachScreen() {
       }
       setGpsDenied(false);
       const pos =
-        (await Location.getLastKnownPositionAsync().catch(() => null)) ||
-        (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null));
+        (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null)) ||
+        (await Location.getLastKnownPositionAsync().catch(() => null));
       if (pos?.coords) {
         const nextCoords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
         setCoords(nextCoords);
@@ -93,9 +92,13 @@ export default function FindCoachScreen() {
           longitude: nextCoords.lng,
         }).catch(() => []);
         if (rev?.[0]) {
-          const area = (rev[0].district || rev[0].subregion || '').trim();
-          const city = (rev[0].city || rev[0].region || '').trim();
-          setAreaLabel(area && city && area.toLowerCase() !== city.toLowerCase() ? `${area}, ${city}` : (city || area || 'Current Location'));
+          const r = rev[0];
+          const city = (r.city || r.region || '').trim();
+          const candidates = [r.district, r.subregion, r.street, r.name]
+            .map((v) => (typeof v === 'string' ? v.trim() : ''))
+            .filter((v) => v.length > 1 && !/^\d+[/-]?\d*$/.test(v) && v.toLowerCase() !== city.toLowerCase());
+          const area = candidates[0] || '';
+          setAreaLabel(area && city ? `${area}, ${city}` : (city || area || 'Current Location'));
         } else {
           setAreaLabel('Current Location');
         }
@@ -196,6 +199,29 @@ export default function FindCoachScreen() {
     }
     return merged;
   }, [activeSportsApi, sport]);
+
+  const { data: allCoachesMeta = [] } = useQuery({
+    queryKey: ['coachesLocationMeta'],
+    queryFn: async () => {
+      try {
+        const res = await api.get('/coaches');
+        const list = res.data?.data || res.data?.coaches || res.data || [];
+        return Array.isArray(list) ? list : [];
+      } catch {
+        return [];
+      }
+    },
+    staleTime: 1000 * 60 * 10,
+  });
+
+  const coachMetaById = useMemo(() => {
+    const map: Record<string, any> = {};
+    for (const c of allCoachesMeta) {
+      const cid = String(c?._id || c?.id || '');
+      if (cid) map[cid] = c;
+    }
+    return map;
+  }, [allCoachesMeta]);
 
   const [nearbyFallbackUsed, setNearbyFallbackUsed] = useState(false);
 
@@ -372,42 +398,12 @@ export default function FindCoachScreen() {
           </View>
         </TouchableOpacity>
 
-        <View className="flex-row items-center gap-2">
-          <View className="flex-1">
-            <TextInput 
-              placeholder="Search coaches or sports" 
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              leftIcon={<Ionicons name="search" size={18} color="#9CA3AF" />}
-            />
-          </View>
-          <TouchableOpacity
-            onPress={() => setShowAdvancedFilters((v) => !v)}
-            activeOpacity={0.85}
-            className={`px-3.5 py-3 rounded-2xl border flex-row items-center ${
-              showAdvancedFilters || selectedDate || (user?.role === 'parent' && selectedParticipantId !== 'self')
-                ? 'bg-[#FF5100] border-[#FF5100]'
-                : 'bg-[#F8FAFC] border-gray-200'
-            }`}
-          >
-            <Ionicons
-              name="options-outline"
-              size={18}
-              color={showAdvancedFilters || selectedDate || (user?.role === 'parent' && selectedParticipantId !== 'self') ? '#FFFFFF' : '#0F2C59'}
-            />
-            <Typography
-              variant="caption"
-              weight="bold"
-              className={`ml-1.5 text-xs ${
-                showAdvancedFilters || selectedDate || (user?.role === 'parent' && selectedParticipantId !== 'self')
-                  ? 'text-white'
-                  : 'text-[#0F2C59]'
-              }`}
-            >
-              Filters
-            </Typography>
-          </TouchableOpacity>
-        </View>
+        <TextInput 
+          placeholder="Search coaches or sports" 
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          leftIcon={<Ionicons name="search" size={18} color="#9CA3AF" />}
+        />
         
         <ScrollView horizontal showsHorizontalScrollIndicator={false} className="mt-3">
           {filters.map(filter => (
@@ -427,8 +423,7 @@ export default function FindCoachScreen() {
           ))}
         </ScrollView>
 
-        {showAdvancedFilters && (
-          <View className="mt-3 pt-3 border-t border-gray-100">
+        <View className="mt-2.5 pt-2.5 border-t border-gray-100">
             {user?.role === 'parent' && (
               <View className="mb-2.5">
                 <View className="flex-row items-center justify-between mb-1.5">
@@ -524,8 +519,7 @@ export default function FindCoachScreen() {
                 })}
               </ScrollView>
             ) : null}
-          </View>
-        )}
+        </View>
       </View>
 
       {isLoading || isRefetching ? (
@@ -580,7 +574,20 @@ export default function FindCoachScreen() {
             const reviewsCount = Number(coach.reviewsCount ?? coach.totalRatings ?? prof.reviewsCount ?? prof.totalRatings ?? coach.reviews ?? 0);
             const expNum = Number(coach.experience ?? prof.experience ?? stats.experience ?? 0);
             const experienceDisplay = coach.exp || prof.exp || (expNum > 0 ? `${expNum} Yrs Exp` : 'Coach');
-            const city = formatMinimalCoachLocation(coach);
+            const metaCoach = coachMetaById[String(coachId)] || {};
+            const mergedLocCoach = { ...metaCoach, ...coach };
+            const resolvedCoachLoc = formatMinimalCoachLocation(mergedLocCoach);
+            const isResolvedAreaLabel =
+              Boolean(areaLabel) &&
+              !areaLabel.includes('Detecting') &&
+              !areaLabel.includes('permission') &&
+              !areaLabel.includes('retry') &&
+              areaLabel !== 'Current Location';
+            const city = (resolvedCoachLoc && resolvedCoachLoc.includes(','))
+              ? resolvedCoachLoc
+              : (coach._fromV3 && isResolvedAreaLabel && areaLabel.includes(',')
+                  ? areaLabel
+                  : (resolvedCoachLoc || (isResolvedAreaLabel ? areaLabel : '')));
             const isGroupSearch = user?.role === 'parent' && selectedParticipantIds.length >= 2;
             const groupPrice = Number(
               (typeof coach.groupPricePerPersonPaise === 'number' ? Math.round(coach.groupPricePerPersonPaise / 100) : undefined) ??

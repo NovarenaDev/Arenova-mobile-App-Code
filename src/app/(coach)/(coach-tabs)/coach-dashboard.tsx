@@ -689,7 +689,7 @@ export default function CoachDashboard() {
             </Typography>
             <View className="relative">
               <Typography variant="h1" color="white" weight="bold" className="font-outfit-bold text-[23px] leading-7">
-                {user?.name || 'Coach'}!
+                {user?.name?.trim() || `${(user as any)?.firstName || ''} ${(user as any)?.lastName || ''}`.trim() || dashboardData?.data?.coach?.name || 'Coach'}!
               </Typography>
               <View
                 style={{
@@ -702,7 +702,7 @@ export default function CoachDashboard() {
             </View>
           </View>
           <Typography variant="body2" color="white" className="opacity-85 font-outfit text-[12px] leading-4 mt-1">
-            Manage your sessions, track student attendance, and grow your earnings.
+            Run your schedule, verify session check-ins, and grow your coaching impact.
           </Typography>
         </View>
 
