@@ -179,8 +179,8 @@ export default function CoachOnboardingScreen() {
         const { status } = await Location.requestForegroundPermissionsAsync();
         if (status !== 'granted' || !mounted) return;
         const pos =
-          (await Location.getLastKnownPositionAsync().catch(() => null)) ||
-          (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }));
+          (await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).catch(() => null)) ||
+          (await Location.getLastKnownPositionAsync().catch(() => null));
         if (!mounted || !pos?.coords) return;
         setBaseLat((prev) => (prev === null ? pos.coords.latitude : prev));
         setBaseLng((prev) => (prev === null ? pos.coords.longitude : prev));
@@ -190,13 +190,28 @@ export default function CoachOnboardingScreen() {
             longitude: pos.coords.longitude,
           });
           if (mounted && rev?.[0]) {
-            const area = (rev[0].district || rev[0].subregion || rev[0].name || '').trim();
-            const c = (rev[0].city || rev[0].region || '').trim();
+            const r = rev[0];
+            const c = (r.city || r.region || '').trim();
+            const ignored = new Set(['india', 'telangana', 'andhra pradesh', 'karnataka', 'tamil nadu', 'maharashtra', 'kerala', 'delhi']);
+            const directCandidates = [r.district, r.subregion, r.street, r.name]
+              .map((v) => (typeof v === 'string' ? v.trim() : ''))
+              .filter((v) => v.length > 1 && !/^\d+[/-]?\d*$/.test(v) && !ignored.has(v.toLowerCase()) && v.toLowerCase() !== c.toLowerCase());
+            let area = directCandidates[0] || '';
+            if (!area && (r as any).formattedAddress) {
+              const parts = String((r as any).formattedAddress)
+                .split(',')
+                .map((p) => p.replace(/\b\d{6}\b/g, '').trim())
+                .filter((p) => p.length > 1 && !/^\d+[/-]?\d*$/.test(p) && !ignored.has(p.toLowerCase()) && p.toLowerCase() !== c.toLowerCase());
+              if (parts.length > 0) area = parts[parts.length - 1];
+            }
             const full = area && c && area.toLowerCase() !== c.toLowerCase() ? `${area}, ${c}` : (c || area);
             if (full) {
               setBaseAddress((prev) => prev || full);
+              setAddressLine1((prev) => prev || area || full);
               setCity((prev) => prev || c || area);
             }
+            if (r.region) setStateName((prev) => prev || String(r.region).trim());
+            if (r.postalCode) setPincode((prev) => prev || String(r.postalCode).trim());
           }
         } catch (_) {}
       } catch (_) {}
@@ -430,8 +445,10 @@ export default function CoachOnboardingScreen() {
     mutationFn: async () => {
       const cleanEmail = email.trim().toLowerCase();
       const filteredAchievements = achievements.filter(a => a.trim() !== '');
+      const derivedArea = addressLine1.trim() || (baseAddress.includes(',') ? baseAddress.split(',')[0].trim() : '');
       const fullAddress = {
-        line1: addressLine1.trim() || city.trim(),
+        line1: addressLine1.trim() || baseAddress.trim() || city.trim(),
+        area: derivedArea || undefined,
         city: city.trim(),
         state: stateName.trim() || city.trim(),
         pincode: pincode.trim() || '000000',
