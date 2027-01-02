@@ -47,6 +47,17 @@ export default function CoachOnboardingScreen() {
   const [city, setCity] = useState(paramLocation || user?.location || '');
   const [stateName, setStateName] = useState('');
   const [pincode, setPincode] = useState('');
+  const [supplierName, setSupplierName] = useState(user?.name || '');
+  const [supplierAddress, setSupplierAddress] = useState('');
+  const [supplierStateCode, setSupplierStateCode] = useState('36');
+  const [gstRegistration, setGstRegistration] = useState<'NOT_REGISTERED' | 'REGISTERED'>('NOT_REGISTERED');
+  const [supplierGstin, setSupplierGstin] = useState('');
+  const [bankAccountHolder, setBankAccountHolder] = useState(user?.name || '');
+  const [bankAccountNumber, setBankAccountNumber] = useState('');
+  const [bankIfsc, setBankIfsc] = useState('');
+  const [bankEvidenceRef, setBankEvidenceRef] = useState('');
+  const [bankEvidenceName, setBankEvidenceName] = useState('');
+  const [isUploadingBankProof, setIsUploadingBankProof] = useState(false);
   const [requestedIndividualPrice, setRequestedIndividualPrice] = useState('');
   const [requestedGroupPricePerPerson, setRequestedGroupPricePerPerson] = useState('');
   const [achievements, setAchievements] = useState<string[]>(['']);
@@ -468,12 +479,22 @@ export default function CoachOnboardingScreen() {
       if (agreementData.version) {
         formData.append('agreementVersion', agreementData.version);
       }
-      const supplierAddrStr = [fullAddress.line1, fullAddress.city, fullAddress.state, fullAddress.pincode].filter(Boolean).join(', ') || city.trim() || 'Hyderabad';
+      const resolvedSupplierAddr =
+        supplierAddress.trim() ||
+        [fullAddress.line1, fullAddress.city, fullAddress.state, fullAddress.pincode].filter(Boolean).join(', ') ||
+        city.trim() ||
+        'Hyderabad';
+      const resolvedStateCode = /^\d{2}$/.test(supplierStateCode.trim())
+        ? supplierStateCode.trim()
+        : inferIndianStateCode(fullAddress.state || fullAddress.city);
       formData.append('financialDetails', JSON.stringify({
-        supplierName: String(user?.name || 'Coach').trim(),
-        supplierAddress: supplierAddrStr,
-        stateCode: inferIndianStateCode(fullAddress.state || fullAddress.city),
-        gstRegistration: 'NOT_REGISTERED',
+        supplierName: (supplierName.trim() || String(user?.name || 'Coach').trim()),
+        supplierAddress: resolvedSupplierAddr,
+        stateCode: resolvedStateCode,
+        gstRegistration,
+        ...(gstRegistration === 'REGISTERED' && supplierGstin.trim()
+          ? { supplierGstin: supplierGstin.trim().toUpperCase() }
+          : {}),
       }));
 
       selectedFiles.forEach((file) => {
@@ -514,6 +535,20 @@ export default function CoachOnboardingScreen() {
         }
       }
 
+      // Submit Bank Account for Admin verification if provided
+      if (bankAccountHolder.trim() && bankAccountNumber.trim() && bankIfsc.trim() && bankEvidenceRef.trim()) {
+        try {
+          await api.post('/coach-app/v3/bank-account', {
+            accountHolder: bankAccountHolder.trim(),
+            accountNumber: bankAccountNumber.trim(),
+            ifsc: bankIfsc.trim().toUpperCase(),
+            evidenceReference: bankEvidenceRef.trim(),
+          });
+        } catch (bankErr: any) {
+          console.warn('Bank account submission in onboarding:', bankErr?.response?.data || bankErr?.message);
+        }
+      }
+
       return res.data;
     },
     onSuccess: async () => {
@@ -531,7 +566,27 @@ export default function CoachOnboardingScreen() {
       }
       setScreenMode('under_review');
     },
-    onError: (err: any) => {
+    onError: async (err: any) => {
+      const code = err?.response?.data?.code || err?.response?.data?.errorCode || '';
+      if (code === 'COACH_AGREEMENT_CHANGED') {
+        try {
+          const termsRes = await api.get('/coach-app/agreement-terms');
+          const d = termsRes.data?.data || termsRes.data;
+          if (d?.text) {
+            setAgreementData({
+              title: d.title || 'Arenova Coach Agreement & Terms of Service',
+              text: d.text,
+              version: d.version || d.agreementVersion,
+            });
+          }
+        } catch (_) {}
+        Alert.alert(
+          'Agreement Updated',
+          'The Coach Agreement terms have been updated. Please review and accept the latest version to submit.'
+        );
+        setShowAgreementModal(true);
+        return;
+      }
       const msg = err?.response?.data?.message || err?.message || 'Failed to submit profile for review. Please try again.';
       Alert.alert('Submission Failed', msg);
     }
@@ -574,6 +629,24 @@ export default function CoachOnboardingScreen() {
     if (!requestedIndividualPrice.trim() || Number(requestedIndividualPrice) <= 0) {
       Alert.alert('Pricing Required', 'Please enter a valid individual session fee.');
       return;
+    }
+    if (!supplierName.trim()) {
+      Alert.alert('Legal Name Required', 'Please enter your legal name under Coach Billing Details.');
+      return;
+    }
+    if (gstRegistration === 'REGISTERED') {
+      const cleanGstin = supplierGstin.trim().toUpperCase();
+      if (!cleanGstin || cleanGstin.length !== 15) {
+        Alert.alert('Valid GSTIN Required', 'Please enter a valid 15-character GSTIN or switch GST Registration to Not Registered.');
+        return;
+      }
+      const resolvedCode = /^\d{2}$/.test(supplierStateCode.trim())
+        ? supplierStateCode.trim()
+        : inferIndianStateCode(stateName || city);
+      if (!cleanGstin.startsWith(resolvedCode)) {
+        Alert.alert('GSTIN State Mismatch', `Your GSTIN must start with state code ${resolvedCode}.`);
+        return;
+      }
     }
     if (!requestedGroupPricePerPerson.trim() || Number(requestedGroupPricePerPerson) <= 0) {
       Alert.alert('Pricing Required', 'Please enter a valid group session fee per person.');
@@ -1030,6 +1103,74 @@ export default function CoachOnboardingScreen() {
               </View>
 
               <View className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm mt-1">
+                <Typography variant="subtitle2" color="secondary" weight="bold" className="mb-1 font-outfit-bold">
+                  Coach Billing Details (For Financial Documents) *
+                </Typography>
+                <Typography variant="caption" color="muted" className="mb-3 font-outfit text-[11px]">
+                  Required for Super Admin Live eligibility approval and commission statements.
+                </Typography>
+
+                <TextInput
+                  label="Legal Name *"
+                  value={supplierName}
+                  onChangeText={setSupplierName}
+                  className="mb-3"
+                />
+                <TextInput
+                  label="Full Billing Address (leave blank to use Profile Address)"
+                  value={supplierAddress}
+                  onChangeText={setSupplierAddress}
+                  className="mb-3"
+                />
+                <View className="flex-row gap-3 mb-3 items-end">
+                  <View style={{ width: 96 }}>
+                    <TextInput
+                      label="State Code *"
+                      value={supplierStateCode}
+                      onChangeText={setSupplierStateCode}
+                      keyboardType="number-pad"
+                      maxLength={2}
+                      className="mb-0"
+                    />
+                  </View>
+                  <View className="flex-1">
+                    <Typography variant="caption" color="secondary" weight="bold" className="mb-1 ml-1 font-outfit-bold text-[11px]">
+                      GST Registration *
+                    </Typography>
+                    <View className="flex-row gap-2">
+                      <TouchableOpacity
+                        onPress={() => setGstRegistration('NOT_REGISTERED')}
+                        className={`flex-1 py-2.5 rounded-xl border items-center ${gstRegistration === 'NOT_REGISTERED' ? 'bg-[#0F2C59] border-[#0F2C59]' : 'bg-white border-gray-200'}`}
+                      >
+                        <Typography variant="caption" weight="bold" className={gstRegistration === 'NOT_REGISTERED' ? 'text-white text-[10px]' : 'text-gray-700 text-[10px]'}>
+                          Not Registered
+                        </Typography>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setGstRegistration('REGISTERED')}
+                        className={`flex-1 py-2.5 rounded-xl border items-center ${gstRegistration === 'REGISTERED' ? 'bg-[#0F2C59] border-[#0F2C59]' : 'bg-white border-gray-200'}`}
+                      >
+                        <Typography variant="caption" weight="bold" className={gstRegistration === 'REGISTERED' ? 'text-white text-[10px]' : 'text-gray-700 text-[10px]'}>
+                          Registered
+                        </Typography>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </View>
+
+                {gstRegistration === 'REGISTERED' ? (
+                  <TextInput
+                    label="GSTIN *"
+                    value={supplierGstin}
+                    onChangeText={setSupplierGstin}
+                    autoCapitalize="characters"
+                    maxLength={15}
+                    className="mb-0"
+                  />
+                ) : null}
+              </View>
+
+              <View className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm mt-1">
                 <View className="flex-row items-center justify-between mb-1">
                   <View className="flex-row items-center">
                     <Ionicons name="location-sharp" size={18} color="#FF5100" className="mr-1.5" />
@@ -1168,6 +1309,83 @@ export default function CoachOnboardingScreen() {
                   <Typography variant="body2" color="primary" weight="bold" className="ml-1 font-outfit-bold">
                     Add Another Achievement
                   </Typography>
+                </TouchableOpacity>
+              </View>
+
+              <View className="mt-2 bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                <Typography variant="subtitle2" color="secondary" weight="bold" className="mb-1 font-outfit-bold">
+                  Bank Account Details (Optional at KYC — Required for Withdrawals)
+                </Typography>
+                <Typography variant="caption" color="muted" className="mb-3 font-outfit text-[11px]">
+                  You can submit bank details now or later in My Wallet after KYC approval.
+                </Typography>
+                <TextInput
+                  label="Account Holder Name"
+                  value={bankAccountHolder}
+                  onChangeText={setBankAccountHolder}
+                  className="mb-3"
+                />
+                <TextInput
+                  label="Account Number"
+                  keyboardType="number-pad"
+                  value={bankAccountNumber}
+                  onChangeText={setBankAccountNumber}
+                  className="mb-3"
+                />
+                <TextInput
+                  label="IFSC Code"
+                  value={bankIfsc}
+                  onChangeText={setBankIfsc}
+                  autoCapitalize="characters"
+                  className="mb-3"
+                />
+                <TouchableOpacity
+                  disabled={isUploadingBankProof}
+                  onPress={async () => {
+                    try {
+                      const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+                      if (!perm.granted) {
+                        Alert.alert('Permission Required', 'Please allow photo library access to upload bank proof.');
+                        return;
+                      }
+                      const picked = await ImagePicker.launchImageLibraryAsync({
+                        mediaTypes: ['images'],
+                        quality: 0.85,
+                      });
+                      if (picked.canceled || !picked.assets?.[0]) return;
+                      const asset = picked.assets[0];
+                      setIsUploadingBankProof(true);
+                      const fd = new FormData();
+                      fd.append('document', {
+                        uri: asset.uri,
+                        name: asset.fileName || `bank-proof-${Date.now()}.jpg`,
+                        type: asset.mimeType || 'image/jpeg',
+                      } as any);
+                      const upRes = await api.post('/upload/document', fd, {
+                        headers: { 'Content-Type': 'multipart/form-data' },
+                      });
+                      const publicId = upRes.data?.data?.publicId || upRes.data?.publicId || upRes.data?.data?.key || upRes.data?.key;
+                      if (!publicId) throw new Error('Upload did not return a document reference.');
+                      setBankEvidenceRef(String(publicId));
+                      setBankEvidenceName(asset.fileName || 'Bank proof uploaded');
+                    } catch (err: any) {
+                      Alert.alert('Upload Failed', err?.response?.data?.message || err?.message || 'Unable to upload bank proof.');
+                    } finally {
+                      setIsUploadingBankProof(false);
+                    }
+                  }}
+                  className="flex-row items-center justify-center border border-dashed border-[#FF5100] bg-[#FFF8F4] rounded-xl py-3 px-4"
+                >
+                  {isUploadingBankProof ? (
+                    <ActivityIndicator size="small" color="#FF5100" />
+                  ) : (
+                    <>
+                      <Ionicons name={bankEvidenceRef ? 'checkmark-circle' : 'cloud-upload-outline'} size={18} color="#FF5100" />
+                      <Typography variant="caption" weight="bold" className="ml-2 text-[#FF5100] font-outfit-bold">
+                        {bankEvidenceRef ? `Uploaded: ${bankEvidenceName}` : 'Upload Bank Proof (Cheque / Passbook)'}
+                      </Typography>
+                    </>
+                  )}
                 </TouchableOpacity>
               </View>
 

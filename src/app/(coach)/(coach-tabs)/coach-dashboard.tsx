@@ -468,6 +468,7 @@ export default function CoachDashboard() {
       date: dateFormatted,
       time: timeFormatted,
       location: locationName,
+      courtName: session.courtName || session.court?.name || session.slot?.courtName || '',
       status: uiStatus,
       rawStatus: normStatus,
       delayStatus: session.delayStatus || '',
@@ -998,7 +999,7 @@ export default function CoachDashboard() {
                         <View className="flex-row items-center mt-1">
                           <Ionicons name="location-outline" size={16} color="#FF5100" className="mr-2.5" />
                           <Typography variant="caption" color="secondary" weight="medium" className="text-xs flex-1 font-outfit-medium" numberOfLines={1}>
-                            {session.location}
+                            {session.location}{session.courtName ? ` · ${session.courtName}` : ''}
                           </Typography>
                         </View>
                       </View>

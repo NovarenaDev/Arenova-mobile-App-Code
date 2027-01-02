@@ -222,7 +222,7 @@ export default function FindCoachScreen() {
     queryKey: ['coachesLocationMeta'],
     queryFn: async () => {
       try {
-        const res = await api.get('/coaches');
+        const res = await api.get('/coaches', { params: { limit: 100 } });
         const list = res.data?.data || res.data?.coaches || res.data || [];
         return Array.isArray(list) ? list : [];
       } catch {
@@ -266,7 +266,7 @@ export default function FindCoachScreen() {
                 lng: String(coords.lng),
                 sport: sp,
                 offset: '0',
-                limit: '20',
+                limit: '50',
               });
               if (selectedDate) {
                 qs.set('date', selectedDate);
@@ -293,8 +293,11 @@ export default function FindCoachScreen() {
                   }
                 }
               }
+            } else {
+              console.warn('[SearchScreen] /v3/coaches rejected:', res.reason?.response?.status, res.reason?.response?.data);
             }
           }
+          console.log('[SearchScreen] /v3/coaches count:', mergedV3.length, 'coords:', coords);
         } catch (_) {}
 
         // Filters (specific sport, date, or time) work strictly within 5 km radius
@@ -302,11 +305,10 @@ export default function FindCoachScreen() {
           return { data: mergedV3 };
         }
 
-        // In "All" mode (no date/time filter), show 5 km coaches first and append outside-5km coaches below
+        // In "All" mode (no date/time filter), show 5 km coaches first and append other active coaches below
         try {
-          const allList = allCoachesMeta.length > 0
-            ? allCoachesMeta
-            : ((await api.get('/coaches')).data?.data || []);
+          const freshAllRes = await api.get('/coaches', { params: { limit: 100 } });
+          const allList = freshAllRes.data?.data || freshAllRes.data?.coaches || freshAllRes.data || allCoachesMeta;
           const outsideList: any[] = [];
           if (Array.isArray(allList)) {
             for (const c of allList) {
@@ -330,12 +332,13 @@ export default function FindCoachScreen() {
         return { data: [] };
       }
 
-      const res = await api.get('/coaches');
+      const res = await api.get('/coaches', { params: { limit: 100 } });
       const list = res.data?.data || res.data?.coaches || res.data || [];
       return {
         data: Array.isArray(list) ? list.map((c: any) => ({ ...c, _fromV3: false, _outsideRadius: true })) : [],
       };
-    }
+    },
+    refetchOnMount: 'always',
   });
 
   const coaches: CoachItem[] = Array.isArray(coachesResponse?.data) ? coachesResponse.data : [];
@@ -613,7 +616,9 @@ export default function FindCoachScreen() {
             ...(Array.isArray(prof.sports) ? prof.sports : []),
             ...(coach.sport ? [coach.sport] : []),
             ...(prof.sport ? [prof.sport] : []),
-          ].filter(Boolean);
+          ]
+            .map((s: any) => (typeof s === 'string' ? s : s?.name || ''))
+            .filter(Boolean);
           const matchedFilterSport = activeFilter !== 'All'
             ? coachSportsAll.find((s) => s.toLowerCase() === activeFilter.toLowerCase())
             : null;
@@ -736,7 +741,7 @@ export default function FindCoachScreen() {
                   {isOutsideOrNotLive ? (
                     <View className="bg-gray-200 px-2.5 py-0.5 rounded-md">
                       <Typography variant="caption" color="muted" weight="bold" className="font-outfit-bold text-[10px]">
-                        Outside 5 km
+                        {finStatus && finStatus !== 'ELIGIBLE_LIVE' ? 'Pending Live' : 'Outside 5 km / No Slots'}
                       </Typography>
                     </View>
                   ) : price > 0 ? (

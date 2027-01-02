@@ -233,12 +233,22 @@ export default function RegisterScreen() {
         setIsSendingOtp(true);
 
         try {
-          const response = await api.post('/auth/coach/register', {
+          const emailSignupPayload = {
             name: name.trim(),
             email: email.trim().toLowerCase(),
             password,
             sports: selectedSports
-          });
+          };
+          let response;
+          try {
+            response = await api.post('/auth/coach/register-email', emailSignupPayload);
+          } catch (regErr: any) {
+            if (regErr?.response?.status === 404) {
+              response = await api.post('/auth/coach/register', emailSignupPayload);
+            } else {
+              throw regErr;
+            }
+          }
 
           setIsSendingOtp(false);
           if ((response.status === 200 || response.status === 201) && response.data?.success !== false) {

@@ -458,6 +458,7 @@ export default function CoachActivityScreen() {
       status: uiStatus,
       rawStatus: normStatus,
       location: locationName,
+      courtName: session.courtName || session.court?.name || session.slot?.courtName || '',
       startedLate: session.startedLate || false,
       delayStatus: session.delayStatus || '',
       delayMinutes: session.delayMinutes || 0,
@@ -699,7 +700,7 @@ export default function CoachActivityScreen() {
             <View className="flex-row items-center mb-3">
               <Ionicons name="location-outline" size={15} color="#FF5100" className="mr-1.5" />
               <Typography variant="body2" color="secondary" weight="medium" className="text-xs flex-1 font-outfit-medium" numberOfLines={1}>
-                {booking.location || 'Sports Stadium Arena'}
+                {booking.location || 'Sports Stadium Arena'}{booking.courtName ? ` · ${booking.courtName}` : ''}
               </Typography>
             </View>
 

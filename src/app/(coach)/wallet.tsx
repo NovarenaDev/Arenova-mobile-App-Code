@@ -484,20 +484,27 @@ export default function WalletScreen() {
             </View>
 
             {bankAccountData && (bankAccountData.status || bankAccountData.lastFour || bankAccountData.maskedAccountNumber || bankAccountData.accountHolder) ? (
-              <View className="bg-white rounded-3xl p-4 mb-5 shadow-sm border border-gray-100 flex-row items-center justify-between">
-                <View className="flex-1 pr-3">
-                  <Typography variant="subtitle2" weight="bold" className="text-[#0F2C59]">
-                    Bank Account {bankAccountData.maskedAccountNumber || bankAccountData.maskedDestination || (bankAccountData.lastFour ? `•••• ${bankAccountData.lastFour}` : '')}
-                  </Typography>
-                  <Typography variant="caption" color="muted">
-                    {bankAccountData.accountHolder || ''} {bankAccountData.ifsc ? `• ${bankAccountData.ifsc}` : ''}
-                  </Typography>
+              <View className="bg-white rounded-3xl p-4 mb-5 shadow-sm border border-gray-100">
+                <View className="flex-row items-center justify-between">
+                  <View className="flex-1 pr-3">
+                    <Typography variant="subtitle2" weight="bold" className="text-[#0F2C59]">
+                      Bank Account {bankAccountData.maskedAccountNumber || bankAccountData.maskedDestination || (bankAccountData.lastFour ? `•••• ${bankAccountData.lastFour}` : '')}
+                    </Typography>
+                    <Typography variant="caption" color="muted">
+                      {bankAccountData.accountHolder || ''} {bankAccountData.ifsc ? `• ${bankAccountData.ifsc}` : ''}
+                    </Typography>
+                  </View>
+                  <View className={`px-2.5 py-1 rounded-full ${String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'bg-emerald-100' : String(bankAccountData.status || '').toUpperCase() === 'REJECTED' ? 'bg-red-100' : 'bg-amber-100'}`}>
+                    <Typography variant="caption" weight="bold" className={String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'text-emerald-800 text-[10px]' : String(bankAccountData.status || '').toUpperCase() === 'REJECTED' ? 'text-red-800 text-[10px]' : 'text-amber-800 text-[10px]'}>
+                      {String(bankAccountData.status || 'PENDING').toUpperCase()}
+                    </Typography>
+                  </View>
                 </View>
-                <View className={`px-2.5 py-1 rounded-full ${String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'bg-emerald-100' : String(bankAccountData.status || '').toUpperCase() === 'REJECTED' ? 'bg-red-100' : 'bg-amber-100'}`}>
-                  <Typography variant="caption" weight="bold" className={String(bankAccountData.status || '').toUpperCase() === 'VERIFIED' ? 'text-emerald-800 text-[10px]' : String(bankAccountData.status || '').toUpperCase() === 'REJECTED' ? 'text-red-800 text-[10px]' : 'text-amber-800 text-[10px]'}>
-                    {String(bankAccountData.status || 'PENDING').toUpperCase()}
+                {String(bankAccountData.status || '').toUpperCase() === 'REJECTED' ? (
+                  <Typography variant="caption" className="text-red-600 mt-2 text-[11px]">
+                    {bankAccountData.reason || bankAccountData.rejectionReason || 'Submission rejected. Please update your details and resubmit below.'}
                   </Typography>
-                </View>
+                ) : null}
               </View>
             ) : (
               <View className="bg-blue-50 border border-blue-200 rounded-2xl p-3.5 mb-5 flex-row items-center">

@@ -143,6 +143,29 @@ export default function ProfileScreen() {
     retry: 1,
   });
 
+  const { data: coachBaseInfo } = useQuery({
+    queryKey: ['coachProfileBaseStatus'],
+    queryFn: async () => {
+      try {
+        const [baseRes, changesRes, statusRes, meRes] = await Promise.allSettled([
+          api.get('/coach-app/v2/base'),
+          api.get('/coach-app/v2/base-changes', { params: { limit: 1 } }),
+          api.get('/coach-app/status'),
+          api.get('/auth/me'),
+        ]);
+        const approvedBase = baseRes.status === 'fulfilled' ? (baseRes.value.data?.data ?? baseRes.value.data) : null;
+        const changesList = changesRes.status === 'fulfilled' ? (changesRes.value.data?.data || changesRes.value.data || []) : [];
+        const latestChange = Array.isArray(changesList) ? changesList[0] : null;
+        const statusData = statusRes.status === 'fulfilled' ? (statusRes.value.data?.data || statusRes.value.data) : null;
+        const meData = meRes.status === 'fulfilled' ? (meRes.value.data?.data || meRes.value.data) : null;
+        return { approvedBase, latestChange, statusData, meData };
+      } catch {
+        return { approvedBase: null, latestChange: null, statusData: null, meData: null };
+      }
+    },
+    enabled: !!user && user?.role === 'coach',
+  });
+
   const { data: userProfile, isLoading: isUserLoading } = useQuery({
     queryKey: ['myProfile'],
     queryFn: async () => {
@@ -922,7 +945,7 @@ export default function ProfileScreen() {
                     />
                   )}
 
-                  {user?.role === 'coach' && !isEditing && (
+              {user?.role === 'coach' && !isEditing && (
                     <View className="flex-row items-center py-2.5">
                       <View className="w-8 h-8 rounded-full bg-green-50 items-center justify-center mr-3">
                         <Ionicons name="ribbon" size={16} color="#10B981" />
@@ -1005,6 +1028,60 @@ export default function ProfileScreen() {
                         )}
                       </View>
                     </View>
+                  </View>
+                </View>
+              )}
+
+              {user?.role === 'coach' && !isEditing && (
+                <View className="bg-white rounded-3xl p-4 mb-4 shadow-sm border border-gray-100">
+                  <View className="flex-row items-center justify-between mb-2.5">
+                    <Typography variant="caption" color="muted" weight="bold" className="font-outfit-bold uppercase tracking-wider text-[10px]">
+                      Live Booking & Base Status
+                    </Typography>
+                    <TouchableOpacity onPress={() => router.push('/locations')}>
+                      <Typography variant="caption" color="primary" weight="bold" className="font-outfit-bold text-[11px]">
+                        Manage Base
+                      </Typography>
+                    </TouchableOpacity>
+                  </View>
+                  <View className="flex-row gap-2.5">
+                    {(() => {
+                      const elig = String(
+                        coachBaseInfo?.statusData?.financialEligibilityStatus ||
+                        coachBaseInfo?.meData?.financialEligibilityStatus ||
+                        (profile as any)?.financialEligibilityStatus ||
+                        (profile as any)?.profile?.financialEligibilityStatus ||
+                        'PENDING'
+                      ).toUpperCase();
+                      const isLive = elig === 'ELIGIBLE_LIVE';
+                      const isBlocked = elig === 'BLOCKED';
+                      return (
+                        <View className={`flex-1 rounded-2xl p-3 border ${isLive ? 'bg-emerald-50 border-emerald-200' : isBlocked ? 'bg-red-50 border-red-200' : 'bg-amber-50 border-amber-200'}`}>
+                          <Typography variant="caption" color="muted" className="font-outfit text-[10px]">
+                            Direct Bookings
+                          </Typography>
+                          <Typography variant="caption" weight="bold" className={`font-outfit-bold text-xs mt-0.5 ${isLive ? 'text-emerald-800' : isBlocked ? 'text-red-700' : 'text-amber-800'}`}>
+                            {elig}
+                          </Typography>
+                        </View>
+                      );
+                    })()}
+                    {(() => {
+                      const hasApproved = Boolean(coachBaseInfo?.approvedBase);
+                      const latestSt = String(coachBaseInfo?.latestChange?.status || (hasApproved ? 'APPROVED' : 'REQUIRED')).toUpperCase();
+                      const isApproved = latestSt === 'APPROVED' || hasApproved;
+                      const isRejected = latestSt === 'REJECTED';
+                      return (
+                        <View className={`flex-1 rounded-2xl p-3 border ${isApproved ? 'bg-emerald-50 border-emerald-200' : isRejected ? 'bg-red-50 border-red-200' : 'bg-amber-50 border-amber-200'}`}>
+                          <Typography variant="caption" color="muted" className="font-outfit text-[10px]">
+                            Registered Base
+                          </Typography>
+                          <Typography variant="caption" weight="bold" className={`font-outfit-bold text-xs mt-0.5 ${isApproved ? 'text-emerald-800' : isRejected ? 'text-red-700' : 'text-amber-800'}`}>
+                            {hasApproved && latestSt === 'PENDING' ? 'APPROVED (Update Pending)' : latestSt}
+                          </Typography>
+                        </View>
+                      );
+                    })()}
                   </View>
                 </View>
               )}
